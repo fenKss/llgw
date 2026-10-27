@@ -1,0 +1,19 @@
+framework:
+    secret: '%env(APP_SECRET)%'
+    http_method_override: false
+    handle_all_throwables: true
+
+    php_errors:
+        log: true
+
+    router:
+        utf8: true
+        strict_requirements: null
+
+    http_client:
+        default_options:
+            timeout: '%env(float:UPSTREAM_TIMEOUT)%'
+
+when@test:
+    framework:
+        test: true

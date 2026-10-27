@@ -1,0 +1,861 @@
+openapi: 3.0.3
+info:
+  title: LLGW — LLM API Proxy
+  description: |
+    OpenAI-совместимый прокси с динамическим выбором провайдера, модели и ключа.
+
+    Порядок выбора кандидата:
+    1. глобальный приоритет провайдера (меньше — выше);
+    2. приоритет модели у провайдера (меньше — выше);
+    3. наименьший `rate_limit_remaining` (неизвестный лимит — в конце).
+
+    Внутри провайдера ключи сортируются по `last_used_at` (наименее использованный первым).
+    При 429 ключ помечается `exhausted` и берётся следующий; когда ключи провайдера
+    закончились — происходит failover к следующему провайдеру.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8100
+    description: Локальный запуск через docker compose (nginx)
+
+tags:
+  - name: OpenAI compatible
+  - name: Admin
+  - name: System
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Health check
+      responses:
+        '200':
+          description: Сервис и БД доступны
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: БД недоступна
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+  /v1/models:
+    get:
+      tags: [OpenAI compatible]
+      summary: Список моделей, агрегированных от активных провайдеров
+      responses:
+        '200':
+          description: Список моделей в формате OpenAI + метаданные провайдеров
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    type: string
+                    example: list
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ModelInfo'
+
+  /v1/chat/completions:
+    post:
+      tags: [OpenAI compatible]
+      summary: Chat completions с автоматическим роутингом и failover
+      description: |
+        Если `model` равен `auto`, выбирается провайдер с наивысшим приоритетом
+        (глобальный, затем модельный) и поле `model` в запросе к провайдеру
+        подменяется на его реальное имя модели.
+
+        При `stream: true` выбираются только модели с `supports_streaming = true`,
+        ответ пробрасывается как SSE.
+
+        Все заголовки ответа провайдера с префиксом `X-` (например
+        `X-RateLimit-*`, `X-Request-Id`) пробрасываются клиенту без изменений.
+        Служебные `X-Accel-*`, `X-Powered-By` и поддельные `X-Llgw-*` не
+        пробрасываются. Дополнительно прокси всегда добавляет `X-Llgw-Provider`
+        и `X-Llgw-Model` с провайдером и реальной моделью, обслужившими запрос.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCompletionRequest'
+      responses:
+        '200':
+          description: Ответ провайдера без изменений (JSON или text/event-stream)
+          headers:
+            X-Llgw-Provider:
+              description: Имя провайдера, обслужившего запрос (не-ASCII кодируется percent-encoding)
+              schema:
+                type: string
+            X-Llgw-Model:
+              description: Реальное имя модели, с которым запрос ушёл провайдеру
+              schema:
+                type: string
+            X-RateLimit-Limit:
+              description: Пробрасывается от провайдера, если он его прислал
+              schema:
+                type: integer
+            X-RateLimit-Remaining:
+              description: Пробрасывается от провайдера, если он его прислал
+              schema:
+                type: integer
+            X-RateLimit-Reset:
+              description: Пробрасывается от провайдера, если он его прислал
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          description: Некорректный запрос или ошибка провайдера (4xx проксируется как есть)
+          headers:
+            X-Llgw-Provider:
+              schema:
+                type: string
+            X-Llgw-Model:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Все провайдеры и ключи исчерпаны
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Нет доступного провайдера/модели
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/providers:
+    get:
+      tags: [Admin]
+      summary: Список провайдеров с ключами и моделями
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Provider'
+    post:
+      tags: [Admin]
+      summary: Создать провайдера
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+      responses:
+        '201':
+          description: Создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '422':
+          description: Ошибка валидации
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /admin/providers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    get:
+      tags: [Admin]
+      summary: Провайдер по id
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          description: Не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      tags: [Admin]
+      summary: Обновить провайдера
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+      responses:
+        '200':
+          description: Обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '422':
+          description: Ошибка валидации
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+    put:
+      tags: [Admin]
+      summary: Обновить провайдера
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+      responses:
+        '200':
+          description: Обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+    delete:
+      tags: [Admin]
+      summary: Удалить провайдера вместе с ключами и моделями
+      responses:
+        '204':
+          description: Удалён
+
+  /admin/providers/{id}/models:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    get:
+      tags: [Admin]
+      summary: Модели провайдера
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ModelConfig'
+    post:
+      tags: [Admin]
+      summary: Добавить модель провайдеру
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelConfigInput'
+      responses:
+        '201':
+          description: Создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+        '409':
+          description: Модель уже добавлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Ошибка валидации
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /admin/providers/{id}/models/{modelId}:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+      - $ref: '#/components/parameters/ModelId'
+    patch:
+      tags: [Admin]
+      summary: Обновить модель
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelConfigInput'
+      responses:
+        '200':
+          description: Обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+    put:
+      tags: [Admin]
+      summary: Обновить модель
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelConfigInput'
+      responses:
+        '200':
+          description: Обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelConfig'
+    delete:
+      tags: [Admin]
+      summary: Удалить модель
+      responses:
+        '204':
+          description: Удалена
+
+  /admin/providers/{id}/keys:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    get:
+      tags: [Admin]
+      summary: Ключи провайдера
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiKey'
+    post:
+      tags: [Admin]
+      summary: Добавить API-ключ провайдеру
+      description: |
+        Принимает ключ в открытом виде. В БД сохраняются SHA-256 хеш и шифротекст
+        (sodium secretbox, ключ выводится из `APP_SECRET`). В ответе ключ
+        возвращается только маской.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key:
+                  type: string
+                  example: sk-proj-...
+                rate_limit_remaining:
+                  type: integer
+                  minimum: -1
+                  description: Начальное значение остатка (-1 = неизвестно)
+      responses:
+        '201':
+          description: Создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+        '409':
+          description: Такой ключ уже добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/providers/{id}/keys/{keyId}:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+      - $ref: '#/components/parameters/KeyId'
+    delete:
+      tags: [Admin]
+      summary: Удалить ключ
+      responses:
+        '204':
+          description: Удалён
+
+  /admin/providers/{id}/keys/{keyId}/exhaust:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+      - $ref: '#/components/parameters/KeyId'
+    post:
+      tags: [Admin]
+      summary: Принудительно пометить ключ exhausted (для тестов failover)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seconds:
+                  type: integer
+                  minimum: 1
+                  default: 60
+                  description: Через сколько секунд ключ автоматически оживёт
+      responses:
+        '200':
+          description: Обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+
+  /admin/providers/{id}/keys/{keyId}/reset:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+      - $ref: '#/components/parameters/KeyId'
+    post:
+      tags: [Admin]
+      summary: Сбросить exhausted/rate limit у ключа
+      responses:
+        '200':
+          description: Обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+
+  /admin/providers/{id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    get:
+      tags: [Admin]
+      summary: Лог обращений к провайдеру
+      description: |
+        Каждое обращение прокси к провайдеру (`chat.completions` и служебный
+        `models.list`) записывается всегда: действие, модель, HTTP-статус,
+        длительность, маска ключа. Тело ответа сохраняется только для не-2xx
+        и обрезается до 4000 символов.
+
+        Записи старше `REQUEST_LOG_RETENTION_DAYS` (по умолчанию 7 дней)
+        удаляются при чтении лога.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: only_errors
+          in: query
+          description: Только неуспешные запросы (не-2xx и транспортные ошибки)
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestLogPage'
+    delete:
+      tags: [Admin]
+      summary: Очистить лог запросов провайдера
+      responses:
+        '204':
+          description: Лог очищен
+
+  /admin/metrics:
+    get:
+      tags: [Admin]
+      summary: Сводка для dashboard (провайдеры, модели, ключи, статусы)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Metrics'
+
+components:
+  parameters:
+    ProviderId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ModelId:
+      name: modelId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    KeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        database:
+          type: string
+          enum: [ok, unavailable]
+        time:
+          type: string
+          format: date-time
+
+    ChatCompletionRequest:
+      type: object
+      required: [messages]
+      properties:
+        model:
+          type: string
+          default: auto
+          description: Имя модели или `auto`
+        messages:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [role, content]
+            properties:
+              role:
+                type: string
+                enum: [system, user, assistant, tool]
+              content:
+                type: string
+        stream:
+          type: boolean
+          default: false
+        temperature:
+          type: number
+        max_tokens:
+          type: integer
+      additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+            code:
+              type: string
+
+    ValidationError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          properties:
+            errors:
+              type: object
+              additionalProperties:
+                type: string
+
+    ProviderInput:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          example: OpenAI
+        base_url:
+          type: string
+          maxLength: 500
+          description: |
+            Base URL провайдера. Поддерживаются три формата:
+            корень API (`https://api.openai.com` → `/v1/chat/completions`),
+            база с версией (`https://api.z.ai/api/paas/v4` → `/chat/completions`),
+            готовый endpoint (`https://api.z.ai/api/paas/v4/chat/completions` → как есть).
+          example: https://api.openai.com
+        priority:
+          type: integer
+          minimum: 0
+          default: 100
+        is_active:
+          type: boolean
+          default: true
+
+    Provider:
+      allOf:
+        - $ref: '#/components/schemas/ProviderInput'
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            created_at:
+              type: string
+              format: date-time
+            keys_count:
+              type: integer
+            available_keys:
+              type: integer
+            models_count:
+              type: integer
+            keys:
+              type: array
+              items:
+                $ref: '#/components/schemas/ApiKey'
+            models:
+              type: array
+              items:
+                $ref: '#/components/schemas/ModelConfig'
+
+    ModelConfigInput:
+      type: object
+      properties:
+        model_name:
+          type: string
+          maxLength: 100
+          example: gpt-4o
+        priority:
+          type: integer
+          minimum: 0
+          default: 100
+        supports_streaming:
+          type: boolean
+          default: false
+
+    ModelConfig:
+      allOf:
+        - $ref: '#/components/schemas/ModelConfigInput'
+        - type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            provider_id:
+              type: string
+              format: uuid
+
+    ApiKey:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        provider_name:
+          type: string
+        key_preview:
+          type: string
+          example: sk-a...f3d9
+        key_hash:
+          type: string
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        rate_limit_remaining:
+          type: integer
+          description: '-1 = неизвестно, 0 = исчерпан'
+        rate_limit_reset:
+          type: string
+          format: date-time
+          nullable: true
+        is_exhausted:
+          type: boolean
+        is_available:
+          type: boolean
+        status:
+          type: string
+          enum: [green, yellow, red]
+        created_at:
+          type: string
+          format: date-time
+
+    RequestLog:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        key_preview:
+          type: string
+          nullable: true
+          example: sk-a...f3d9
+        action:
+          type: string
+          enum: [chat.completions, models.list]
+        model:
+          type: string
+          nullable: true
+          example: gpt-4o
+        status_code:
+          type: integer
+          nullable: true
+          description: 'null — HTTP-ответа не было (транспортная ошибка/таймаут)'
+        duration_ms:
+          type: integer
+        is_stream:
+          type: boolean
+        is_error:
+          type: boolean
+        error:
+          type: string
+          nullable: true
+          description: Текст транспортной ошибки
+        response_body:
+          type: string
+          nullable: true
+          description: Тело ответа, только для не-2xx (до 4000 символов)
+        created_at:
+          type: string
+          format: date-time
+
+    RequestLogPage:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequestLog'
+        total:
+          type: integer
+          description: Всего записей (с учётом только_ошибок)
+        retention_days:
+          type: integer
+          description: Сколько дней хранится лог
+
+    ModelInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          example: model
+        created:
+          type: integer
+        owned_by:
+          type: string
+          example: llgw
+        supports_streaming:
+          type: boolean
+        providers:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              provider_priority:
+                type: integer
+              model_priority:
+                type: integer
+              supports_streaming:
+                type: boolean
+              keys_available:
+                type: integer
+
+    Metrics:
+      type: object
+      properties:
+        providers:
+          type: object
+          properties:
+            total:
+              type: integer
+            active:
+              type: integer
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelInfo'
+        keys:
+          type: object
+          properties:
+            total:
+              type: integer
+            available:
+              type: integer
+            exhausted:
+              type: integer
+            status:
+              type: object
+              properties:
+                green:
+                  type: integer
+                yellow:
+                  type: integer
+                red:
+                  type: integer
+        provider_stats:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              priority:
+                type: integer
+              is_active:
+                type: boolean
+              models_count:
+                type: integer
+              keys_count:
+                type: integer
+              available_keys:
+                type: integer
+              status:
+                type: string
+                enum: [green, yellow, red]
+        keys_detail:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+        time:
+          type: string
+          format: date-time

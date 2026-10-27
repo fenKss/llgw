@@ -1,0 +1,63 @@
+services:
+  # Backend — Symfony + PHP-FPM
+  backend:
+    build: ./backend
+    working_dir: /var/www/html
+    # Запускаем от пользователя хоста, чтобы vendor/var не принадлежали root
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./backend:/var/www/html
+    environment:
+      APP_ENV: dev
+      APP_DEBUG: "1"
+      APP_SECRET: ${APP_SECRET:-llgw_dev_secret}
+      DATABASE_URL: mysql://root:secret@db:3306/llgw_db?serverVersion=8.4&charset=utf8mb4
+    # Доступ к сервисам, запущенным на хосте (например, LM Studio)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Frontend — React dev server (Vite)
+  frontend:
+    build: ./frontend
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      # Внутри docker-сети nginx проксирует /v1, /admin, /health в PHP-FPM
+      API_PROXY_TARGET: http://nginx:80
+    depends_on:
+      - backend
+
+  # Database — Percona 8 (XtraDB)
+  db:
+    image: percona/percona-server:8.4
+    volumes:
+      - percona_data:/var/lib/mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: llgw_db
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-psecret"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Reverse Proxy — единая точка входа http://localhost:8100
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "8100:80"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./backend/public:/var/www/html/public:ro
+      - ./openapi.yaml:/var/www/openapi.yaml:ro
+    depends_on:
+      - backend
+      - frontend
+
+volumes:
+  percona_data:

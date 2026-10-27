@@ -1,0 +1,18 @@
+# Backend
+/backend/vendor/
+/backend/var/
+/backend/.env.local
+/backend/.env.*.local
+/backend/public/bundles/
+
+# Frontend
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/
+
+# IDE / OS
+.idea/
+.DS_Store
+
+/backend/.phpunit.cache/
+/frontend/tsconfig.tsbuildinfo

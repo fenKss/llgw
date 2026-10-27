@@ -1,0 +1,173 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Entity;
+
+use Doctrine\Common\Collections\ArrayCollection;
+use Doctrine\Common\Collections\Collection;
+use Doctrine\DBAL\Types\Types;
+use Doctrine\ORM\Mapping as ORM;
+use Symfony\Component\Uid\Uuid;
+use Symfony\Component\Validator\Constraints as Assert;
+
+#[ORM\Entity(repositoryClass: \App\Repository\ProviderRepository::class)]
+#[ORM\Table(name: 'provider')]
+class Provider
+{
+    #[ORM\Id]
+    #[ORM\Column(type: 'uuid', unique: true)]
+    private Uuid $id;
+
+    #[ORM\Column(length: 100)]
+    #[Assert\NotBlank(message: 'Название провайдера обязательно')]
+    #[Assert\Length(max: 100, maxMessage: 'Название не может быть длиннее 100 символов')]
+    private string $name = '';
+
+    #[ORM\Column(length: 500)]
+    #[Assert\NotBlank(message: 'URL провайдера обязателен')]
+    #[Assert\Url(message: 'Некорректный URL', requireTld: false)]
+    #[Assert\Length(max: 500)]
+    private string $baseUrl = '';
+
+    #[ORM\Column(type: Types::INTEGER)]
+    #[Assert\PositiveOrZero(message: 'Приоритет не может быть отрицательным')]
+    private int $priority = 100;
+
+    #[ORM\Column]
+    private bool $isActive = true;
+
+    #[ORM\Column(type: Types::DATETIME_IMMUTABLE)]
+    private \DateTimeImmutable $createdAt;
+
+    /** @var Collection<int, ApiKey> */
+    #[ORM\OneToMany(targetEntity: ApiKey::class, mappedBy: 'provider', cascade: ['persist', 'remove'], orphanRemoval: true)]
+    private Collection $apiKeys;
+
+    /** @var Collection<int, ModelConfig> */
+    #[ORM\OneToMany(targetEntity: ModelConfig::class, mappedBy: 'provider', cascade: ['persist', 'remove'], orphanRemoval: true)]
+    private Collection $modelConfigs;
+
+    public function __construct()
+    {
+        $this->id = Uuid::v4();
+        $this->createdAt = new \DateTimeImmutable();
+        $this->apiKeys = new ArrayCollection();
+        $this->modelConfigs = new ArrayCollection();
+    }
+
+    public function getId(): Uuid
+    {
+        return $this->id;
+    }
+
+    public function getName(): string
+    {
+        return $this->name;
+    }
+
+    public function setName(string $name): self
+    {
+        $this->name = trim($name);
+
+        return $this;
+    }
+
+    public function getBaseUrl(): string
+    {
+        return $this->baseUrl;
+    }
+
+    public function setBaseUrl(string $baseUrl): self
+    {
+        $this->baseUrl = rtrim(trim($baseUrl), '/');
+
+        return $this;
+    }
+
+    public function getPriority(): int
+    {
+        return $this->priority;
+    }
+
+    public function setPriority(int $priority): self
+    {
+        $this->priority = max(0, $priority);
+
+        return $this;
+    }
+
+    public function isActive(): bool
+    {
+        return $this->isActive;
+    }
+
+    public function setIsActive(bool $isActive): self
+    {
+        $this->isActive = $isActive;
+
+        return $this;
+    }
+
+    public function getCreatedAt(): \DateTimeImmutable
+    {
+        return $this->createdAt;
+    }
+
+    /** @return Collection<int, ApiKey> */
+    public function getApiKeys(): Collection
+    {
+        return $this->apiKeys;
+    }
+
+    public function addApiKey(ApiKey $apiKey): self
+    {
+        if (!$this->apiKeys->contains($apiKey)) {
+            $this->apiKeys->add($apiKey);
+            $apiKey->setProvider($this);
+        }
+
+        return $this;
+    }
+
+    public function removeApiKey(ApiKey $apiKey): self
+    {
+        $this->apiKeys->removeElement($apiKey);
+
+        return $this;
+    }
+
+    /** @return Collection<int, ModelConfig> */
+    public function getModelConfigs(): Collection
+    {
+        return $this->modelConfigs;
+    }
+
+    public function addModelConfig(ModelConfig $modelConfig): self
+    {
+        if (!$this->modelConfigs->contains($modelConfig)) {
+            $this->modelConfigs->add($modelConfig);
+            $modelConfig->setProvider($this);
+        }
+
+        return $this;
+    }
+
+    public function removeModelConfig(ModelConfig $modelConfig): self
+    {
+        $this->modelConfigs->removeElement($modelConfig);
+
+        return $this;
+    }
+
+    public function hasModel(string $modelName): bool
+    {
+        foreach ($this->modelConfigs as $config) {
+            if ($config->getModelName() === $modelName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

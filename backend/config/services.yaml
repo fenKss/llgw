@@ -1,0 +1,21 @@
+parameters:
+    upstream_timeout: '%env(int:UPSTREAM_TIMEOUT)%'
+    request_log_retention_days: '%env(int:REQUEST_LOG_RETENTION_DAYS)%'
+
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+        bind:
+            int $upstreamTimeout: '%upstream_timeout%'
+            int $requestLogRetentionDays: '%request_log_retention_days%'
+
+    App\:
+        resource: '../src/'
+        exclude:
+            - '../src/Kernel.php'
+            - '../src/Entity/'
+
+    App\Controller\:
+        resource: '../src/Controller/'
+        tags: ['controller.service_arguments']
