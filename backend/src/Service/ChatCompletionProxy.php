@@ -293,6 +293,174 @@ class ChatCompletionProxy
         );
     }
 
+    /**
+     * Читает начало SSE-потока, пока не станет ясно, что в нём: данные или
+     * ошибка провайдера. Некоторые провайдеры (Routeway) отвечают HTTP 200,
+     * а ошибку кладут первым событием: data: {"error":{...}}.
+     *
+     * @return array{error: ?array{status: int, message: string}, prefix: string, chunks: \Generator<int, ?string>}
+     */
+    private function peekStream(ResponseInterface $response): array
+    {
+        $chunks = $this->chunkStream($response);
+        $prefix = '';
+        $error = null;
+
+        while ($chunks->valid()) {
+            $content = $chunks->current();
+
+            if ($content === null) {
+                // Провайдер молчит: отдаём заголовки и keepalive, не ждём ответа.
+                break;
+            }
+
+            $prefix .= $content;
+            $error = $this->detectBodyError($prefix);
+
+            if ($error !== null
+                || str_contains($prefix, '"choices"')
+                || strlen($prefix) >= self::SNIFF_MAX_BYTES
+            ) {
+                break;
+            }
+
+            $chunks->next();
+        }
+
+        return ['error' => $error, 'prefix' => $prefix, 'chunks' => $chunks];
+    }
+
+    /**
+     * @return \Generator<int, ?string> null — чанк-таймаут (нужен keepalive)
+     */
+    private function chunkStream(ResponseInterface $response): \Generator
+    {
+        foreach ($this->httpClient->stream($response, self::SNIFF_TIMEOUT_SECONDS) as $chunk) {
+            if ($chunk->isTimeout()) {
+                yield null;
+                continue;
+            }
+
+            if ($chunk->isLast()) {
+                break;
+            }
+
+            yield $chunk->getContent();
+        }
+    }
+
+    /**
+     * Распознаёт ошибку в успешном (HTTP 200) ответе провайдера.
+     * Проверяет и SSE data-строки, и корневой JSON.
+     *
+     * @return array{status: int, message: string}|null
+     */
+    private function detectBodyError(string $body): ?array
+    {
+        $candidates = [];
+
+        // Корневой JSON (не стрим)
+        $trimmed = ltrim($body);
+        if (str_starts_with($trimmed, '{')) {
+            $candidates[] = $body;
+        }
+
+        // SSE data-строки: data: {...}
+        if (preg_match_all('/^data:\s*(\{.*\})\s*$/m', $body, $matches) > 0) {
+            foreach ($matches[1] as $json) {
+                $candidates[] = $json;
+            }
+        }
+
+        foreach ($candidates as $json) {
+            try {
+                $payload = json_decode($json, true, 64, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                continue;
+            }
+
+            if (!is_array($payload) || !array_key_exists('error', $payload)) {
+                continue;
+            }
+
+            // Нормальные чанки не содержат error (иногда там error: null).
+            $error = $payload['error'];
+            if ($error === null || $error === [] || $error === '') {
+                continue;
+            }
+
+            // Если в объекте есть choices, это обычный чанк с полем error.
+            if (isset($payload['choices'])) {
+                continue;
+            }
+
+            return [
+                'status' => $this->errorStatus($error),
+                'message' => $this->errorMessage($error),
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Извлекает HTTP-статус из объекта ошибки.
+     */
+    private function errorStatus(mixed $error): int
+    {
+        if (is_array($error)) {
+            foreach (['status_code', 'status', 'http_status'] as $field) {
+                $value = $error[$field] ?? null;
+                if (is_int($value) && $value >= 400 && $value <= 599) {
+                    return $value;
+                }
+                if (is_string($value) && ctype_digit($value) && (int) $value >= 400 && (int) $value <= 599) {
+                    return (int) $value;
+                }
+            }
+
+            $code = $error['code'] ?? null;
+            if (is_int($code) && $code >= 400 && $code <= 599) {
+                return $code;
+            }
+            if (is_string($code)) {
+                return match ($code) {
+                    'rate_limit_error', 'rate_limit_exceeded', 'insufficient_quota' => 429,
+                    'invalid_request_error', 'bad_request' => 400,
+                    'authentication_error', 'invalid_api_key' => 401,
+                    'permission_error', 'permission_denied' => 403,
+                    'not_found_error' => 404,
+                    'server_error', 'api_error', 'internal_server_error' => 500,
+                    default => 502,
+                };
+            }
+        }
+
+        return 502;
+    }
+
+    /**
+     * Форматирует сообщение ошибки.
+     */
+    private function errorMessage(mixed $error): string
+    {
+        if (is_string($error)) {
+            return $this->shortenMessage($error);
+        }
+        if (is_array($error)) {
+            $message = $error['message'] ?? null;
+            $code = $error['code'] ?? null;
+            if (is_string($message) && trim($message) !== '') {
+                return $this->shortenMessage($message);
+            }
+            if (is_string($code)) {
+                return $code;
+            }
+        }
+
+        return 'провайдер вернул ошибку в успешном ответе';
+    }
+
     private function markExhausted(ApiKey $apiKey, RateLimitInfo $limit): void
     {
         $apiKey

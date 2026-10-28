@@ -14,7 +14,8 @@ declare(strict_types=1);
  *   key-b-1     -> 200 + X-RateLimit-Remaining: 7
  *   key-500-1   -> 500 (проверка retry/backoff)
  *   key-free-tier -> 429 + Retry-After: 3600, точное время сброса только в теле
- *                    (проверка парсинга абсолютного reset из текста ошибки)
+ *   key-sse-error -> 200 SSE с ошибкой в первом событии (Routeway)
+ *   key-json-error -> 200 JSON с ошибкой в теле
  *   любой иной  -> 200 + X-RateLimit-Remaining: 100
  */
 
@@ -76,6 +77,39 @@ if ($key === 'key-free-tier') {
             ),
             'type' => 'free_tier_limit_reached',
             'code' => 'free_tier_limit_reached',
+        ],
+    ]);
+    return;
+}
+
+// SSE 200 с ошибкой в первом событии (Routeway)
+if ($key === 'key-sse-error') {
+    http_response_code(200);
+    header('Content-Type: text/event-stream');
+    header('Cache-Control: no-cache');
+    echo 'data: ' . json_encode([
+        'error' => [
+            'message' => 'Unable to process your request right now.',
+            'type' => 'service_unavailable_error',
+            'code' => 'bad_gateway',
+            'status_code' => 502,
+        ],
+    ]) . "\n\n";
+    echo "data: [DONE]\n\n";
+    flush();
+    return;
+}
+
+// JSON 200 с ошибкой в теле
+if ($key === 'key-json-error') {
+    http_response_code(200);
+    header('Content-Type: application/json');
+    echo json_encode([
+        'error' => [
+            'message' => 'Invalid request format.',
+            'type' => 'invalid_request_error',
+            'code' => 'bad_request',
+            'status_code' => 400,
         ],
     ]);
     return;

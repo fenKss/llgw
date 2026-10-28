@@ -325,7 +325,8 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertLessThanOrEqual(7210, $diff);
     }
 
-    public function testRewritesModelForAutoRouting(): void    {
+    public function testRewritesModelForAutoRouting()
+    {
         $key = $this->apiKey('key-1');
         $candidate = $this->candidate('Provider A', [$key], 'real-model');
 
