@@ -3,7 +3,9 @@ import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import Modal from '../components/Modal';
-import type { Provider } from '../types';
+import ReasoningFields from '../components/ReasoningFields';
+import { parseReasoningParams } from '../reasoning';
+import type { Provider, ReasoningMode } from '../types';
 import { formatDate } from '../utils';
 
 const EMPTY_FORM = { name: '', base_url: '', priority: 100, is_active: true };
@@ -14,6 +16,8 @@ export default function Providers() {
   const [notice, setNotice] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [reasoningMode, setReasoningMode] = useState<ReasoningMode | null>(null);
+  const [reasoningParamsText, setReasoningParamsText] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -33,6 +37,8 @@ export default function Providers() {
 
   const openCreate = () => {
     setForm(EMPTY_FORM);
+    setReasoningMode(null);
+    setReasoningParamsText('');
     setFormError(null);
     setModalOpen(true);
   };
@@ -42,8 +48,26 @@ export default function Providers() {
     setSaving(true);
     setFormError(null);
 
+    let reasoningParams: Record<string, unknown> | null = null;
     try {
-      await api.createProvider(form);
+      reasoningParams = parseReasoningParams(reasoningParamsText);
+
+      if (reasoningMode === 'custom' && reasoningParams === null) {
+        throw new Error('Для режима «Свои параметры» заполните JSON-объект');
+      }
+    } catch (exception) {
+      setFormError(exception instanceof Error ? exception.message : String(exception));
+      setSaving(false);
+
+      return;
+    }
+
+    try {
+      await api.createProvider({
+        ...form,
+        reasoning_mode: reasoningMode,
+        reasoning_params: reasoningMode === 'custom' ? reasoningParams : null,
+      });
       setModalOpen(false);
       setNotice(`Провайдер «${form.name}» создан`);
       await load();
@@ -107,6 +131,11 @@ export default function Providers() {
                 <tr key={provider.id}>
                   <td>
                     <Link to={`/providers/${provider.id}`}>{provider.name}</Link>
+                    {provider.reasoning_mode && (
+                      <span className="badge badge-muted" title="Reasoning отключается настройкой провайдера">
+                        reasoning: {provider.reasoning_mode}
+                      </span>
+                    )}
                   </td>
                   <td>
                     <code className="truncate">{provider.base_url}</code>
@@ -177,6 +206,13 @@ export default function Providers() {
               />
               <span>Сразу включить в пул</span>
             </label>
+
+            <ReasoningFields
+              mode={reasoningMode}
+              paramsText={reasoningParamsText}
+              onModeChange={setReasoningMode}
+              onParamsChange={setReasoningParamsText}
+            />
 
             {formError && <div className="alert alert-error">{formError}</div>}
 

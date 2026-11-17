@@ -3,9 +3,19 @@ import type {
   Metrics,
   ModelConfig,
   Provider,
+  ReasoningMode,
   RequestLogPage,
   UpstreamModel,
 } from './types';
+
+export interface ProviderInput {
+  name: string;
+  base_url: string;
+  priority: number;
+  is_active: boolean;
+  reasoning_mode?: ReasoningMode | null;
+  reasoning_params?: Record<string, unknown> | null;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -56,18 +66,28 @@ async function request<T>(path: string, options: RequestInit & { json?: unknown 
   return payload as T;
 }
 
+function logsQuery(params: { limit?: number; onlyErrors?: boolean }): string {
+  const query = new URLSearchParams();
+  if (params.limit) {
+    query.set('limit', String(params.limit));
+  }
+  if (params.onlyErrors) {
+    query.set('only_errors', '1');
+  }
+
+  return query.toString() === '' ? '' : `?${query.toString()}`;
+}
+
 export const api = {
   listProviders: () => request<{ data: Provider[]; total: number }>('/admin/providers'),
 
   getProvider: (id: string) => request<Provider>(`/admin/providers/${id}`),
 
-  createProvider: (payload: { name: string; base_url: string; priority: number; is_active: boolean }) =>
+  createProvider: (payload: ProviderInput) =>
     request<Provider>('/admin/providers', { method: 'POST', json: payload }),
 
-  updateProvider: (
-    id: string,
-    payload: Partial<{ name: string; base_url: string; priority: number; is_active: boolean }>,
-  ) => request<Provider>(`/admin/providers/${id}`, { method: 'PATCH', json: payload }),
+  updateProvider: (id: string, payload: Partial<ProviderInput>) =>
+    request<Provider>(`/admin/providers/${id}`, { method: 'PATCH', json: payload }),
 
   deleteProvider: (id: string) =>
     request<void>(`/admin/providers/${id}`, { method: 'DELETE' }),
@@ -105,17 +125,15 @@ export const api = {
     request<ApiKey>(`/admin/providers/${providerId}/keys/${keyId}/reset`, { method: 'POST' }),
 
   listLogs: (providerId: string, params: { limit?: number; onlyErrors?: boolean } = {}) => {
-    const query = new URLSearchParams();
-    if (params.limit) {
-      query.set('limit', String(params.limit));
-    }
-    if (params.onlyErrors) {
-      query.set('only_errors', '1');
-    }
-
-    const suffix = query.toString() === '' ? '' : `?${query.toString()}`;
+    const suffix = logsQuery(params);
 
     return request<RequestLogPage>(`/admin/providers/${providerId}/logs${suffix}`);
+  },
+
+  listAllLogs: (params: { limit?: number; onlyErrors?: boolean } = {}) => {
+    const suffix = logsQuery(params);
+
+    return request<RequestLogPage>(`/admin/logs${suffix}`);
   },
 
   clearLogs: (providerId: string) =>

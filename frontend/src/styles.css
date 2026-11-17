@@ -365,6 +365,13 @@ h2 {
   border-color: rgba(239, 68, 68, 0.3);
 }
 
+.badge-muted {
+  margin-left: 8px;
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.1);
+  border-color: var(--border);
+}
+
 .dot {
   width: 7px;
   height: 7px;
@@ -515,7 +522,8 @@ h2 {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   width: 100%;
   padding: 10px 12px;
   border-radius: 9px;
@@ -527,7 +535,16 @@ h2 {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.field input:focus {
+.field textarea {
+  resize: vertical;
+  min-height: 96px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(109, 139, 255, 0.15);
 }

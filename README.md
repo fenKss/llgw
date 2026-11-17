@@ -34,6 +34,10 @@ OpenAI-совместимый прокси, который распределя�
     ошибку 5xx вместо «все провайдеры исчерпаны» (429);
   - успешный ответ → разбор `X-RateLimit-*` / `Retry-After` в БД;
   - `stream: true` → SSE-проксирование (`X-Accel-Buffering: no`).
+  - у провайдера можно выключить reasoning: `openai` (`reasoning_effort: none`),
+    `openrouter` (`reasoning.enabled: false`), `qwen` (`enable_thinking: false`),
+    `glm` (`thinking.type: disabled`) или произвольный JSON; настройка провайдера
+    переопределяет reasoning-поля клиента;
   - заголовки ответа провайдера с префиксом `X-*` (rate limit, request id) пробрасываются
     клиенту; прокси добавляет свои `X-Llgw-Provider` и `X-Llgw-Model`.
 - OpenAI API: `POST /v1/chat/completions`, `GET /v1/models`.

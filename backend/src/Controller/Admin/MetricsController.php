@@ -11,6 +11,7 @@ use App\Repository\ApiKeyRepository;
 use App\Repository\ProviderRepository;
 use App\Service\ApiPresenter;
 use App\Service\RouterService;
+use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\Routing\Attribute\Route;
 
@@ -24,6 +25,7 @@ class MetricsController
         private ApiKeyRepository $apiKeyRepository,
         private ApiPresenter $presenter,
         private RouterService $router,
+        private EntityManagerInterface $entityManager,
     ) {
     }
 
@@ -32,6 +34,17 @@ class MetricsController
     {
         $providers = $this->providerRepository->findAllWithDetails();
         $keys = $this->apiKeyRepository->findAllWithProvider();
+
+        // Ключи, у которых окно сброса уже прошло, снова доступны — снимаем
+        // устаревший флаг exhausted, иначе Dashboard врёт про статус.
+        $changed = false;
+        foreach ($keys as $key) {
+            /** @var ApiKey $key */
+            $changed = $key->releaseExpiredLimit() || $changed;
+        }
+        if ($changed) {
+            $this->entityManager->flush();
+        }
 
         $statusCounts = ['green' => 0, 'yellow' => 0, 'red' => 0];
         $keyDetails = [];
@@ -123,6 +136,8 @@ class MetricsController
                     'provider_priority' => $provider->getPriority(),
                     'model_priority' => $modelConfig->getPriority(),
                     'supports_streaming' => $modelConfig->isSupportsStreaming(),
+                    'is_available' => $modelConfig->isAvailable(),
+                    'unavailable_until' => $modelConfig->getUnavailableUntil()?->format(\DATE_ATOM),
                     'keys_available' => count($this->router->availableKeys($provider)),
                 ];
             }

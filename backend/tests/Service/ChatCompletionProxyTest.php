@@ -12,6 +12,7 @@ use App\Service\ChatCompletionProxy;
 use App\Service\Candidate;
 use App\Service\KeyCipher;
 use App\Service\RateLimitParser;
+use App\Service\ReasoningPolicy;
 use App\Service\RequestLogger;
 use App\Service\RouterService;
 use App\Service\UpstreamClient;
@@ -85,8 +86,70 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertSame(5, $second->getRateLimitRemaining());
     }
 
-    public function testFailsOverToNextProviderWhenAllKeysExhausted(): void
+    /**
+     * Token Harbor отвечает 429, который относится только к одной модели:
+     * "... is limited for this account ... Other models on /v1/models are
+     * unaffected." Такой лимит не должен выключать ключ целиком.
+     */
+    public function testModelScoped429DoesNotExhaustKeyAndTriesNextKey(): void
     {
+        $first = $this->apiKey('key-1');
+        $second = $this->apiKey('key-2');
+        $candidate = $this->candidate('Provider A', [$first, $second], 'deepseek-v4.1-flash');
+
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse($this->modelScopedLimitBody('deepseek-v4.1-flash'), [
+                'http_code' => 429,
+                'response_headers' => ['retry-after' => '3600'],
+            ]),
+            new MockResponse(json_encode(['used' => 'key-2']), [
+                'http_code' => 200,
+                'response_headers' => ['x-ratelimit-remaining' => '5'],
+            ]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(['used' => 'key-2'], json_decode((string) $response->getContent(), true));
+
+        // Первый ключ не выключен для других моделей.
+        self::assertFalse($first->isExhausted());
+        self::assertTrue($first->isAvailable());
+        // Модель не в кулдауне: у второго ключа она работает.
+        self::assertNull($candidate->modelConfig->getUnavailableUntil());
+        self::assertSame(5, $second->getRateLimitRemaining());
+    }
+
+    public function testModelScoped429OnAllKeysPutsModelInCooldown(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key], 'deepseek-v4.1-flash');
+
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse($this->modelScopedLimitBody('deepseek-v4.1-flash'), [
+                'http_code' => 429,
+                // Грубый заголовок на час, в теле — «retry in about 30 seconds».
+                'response_headers' => ['retry-after' => '3600'],
+            ]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(429, $response->getStatusCode());
+        self::assertFalse($key->isExhausted());
+        self::assertTrue($key->isAvailable());
+
+        $until = $candidate->modelConfig->getUnavailableUntil();
+        self::assertNotNull($until);
+
+        // Кулдаун берём из точной подсказки в теле (~30 с), а не из Retry-After.
+        $diff = $until->getTimestamp() - time();
+        self::assertGreaterThan(0, $diff);
+        self::assertLessThanOrEqual(120, $diff);
+    }
+
+    public function testFailsOverToNextProviderWhenAllKeysExhausted(): void    {
         $keyA1 = $this->apiKey('key-a-1');
         $keyA2 = $this->apiKey('key-a-2');
         $keyB = $this->apiKey('key-b-1');
@@ -107,6 +170,49 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertTrue($keyA1->isExhausted());
         self::assertTrue($keyA2->isExhausted());
         self::assertFalse($keyB->isExhausted());
+    }
+
+    public function testFailsOverWhenProviderReportsUpstreamRejection(): void
+    {
+        $keyA = $this->apiKey('key-a');
+        $keyB = $this->apiKey('key-b');
+
+        $providerA = $this->candidate('Provider A', [$keyA], 'model-a');
+        $providerB = $this->candidate('Provider B', [$keyB], 'model-b');
+
+        $proxy = $this->proxy([$providerA, $providerB], [
+            new MockResponse('{"error":{"message":"Upstream service rejected the request.","type":"invalid_request_error","param":"","code":"upstream_rejected"}}', [
+                'http_code' => 404,
+                'response_headers' => ['content-type' => 'application/json'],
+            ]),
+            new MockResponse('{"provider":"B"}', ['http_code' => 200]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('{"provider":"B"}', $response->getContent());
+        // Ошибка апстрима — не повод помечать ключ исчерпанным.
+        self::assertFalse($keyA->isExhausted());
+        self::assertFalse($keyB->isExhausted());
+    }
+
+    public function testReturns502WhenAllProvidersReportUpstreamRejection(): void
+    {
+        $key = $this->apiKey('key-1');
+        $proxy = $this->proxy([$this->candidate('Provider A', [$key])], [
+            new MockResponse('{"error":{"message":"Upstream service rejected the request.","type":"invalid_request_error","param":"","code":"upstream_rejected"}}', [
+                'http_code' => 404,
+                'response_headers' => ['content-type' => 'application/json'],
+            ]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+        $body = json_decode((string) $response->getContent(), true);
+
+        self::assertSame(502, $response->getStatusCode());
+        self::assertSame('provider_error', $body['error']['code']);
+        self::assertSame('Upstream service rejected the request.', $body['error']['message']);
     }
 
     public function testReturns429WhenEverythingIsExhausted(): void
@@ -138,6 +244,70 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         self::assertSame(['retried' => true], json_decode((string) $response->getContent(), true));
         self::assertFalse($key->isExhausted());
+    }
+
+    public function testModelGoesIntoCooldownAfterRepeatedProviderFailures(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key]);
+
+        $responses = [];
+        for ($i = 0; $i < 6; $i++) {
+            $responses[] = new MockResponse('{"error":"boom"}', ['http_code' => 500]);
+        }
+
+        $proxy = $this->proxy([$candidate], $responses);
+
+        for ($i = 0; $i < 3; $i++) {
+            $proxy->handle($this->payload(), 'auto', false);
+        }
+
+        // Один запрос = один сбой, несмотря на retry и ключи.
+        self::assertSame(3, $candidate->modelConfig->getConsecutiveFailures());
+        self::assertNotNull($candidate->modelConfig->getUnavailableUntil());
+        self::assertFalse($candidate->modelConfig->isAvailable());
+    }
+
+    public function testFailedProbeAfterCooldownReentersCooldown(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key]);
+        $candidate->modelConfig
+            ->setConsecutiveFailures(3)
+            ->setUnavailableUntil(new \DateTimeImmutable('-1 second'));
+
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse('', ['http_code' => 500]),
+            new MockResponse('', ['http_code' => 500]),
+        ]);
+
+        $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(4, $candidate->modelConfig->getConsecutiveFailures());
+        self::assertFalse($candidate->modelConfig->isAvailable());
+    }
+
+    public function testSuccessResetsModelFailureCounter(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key]);
+
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse('', ['http_code' => 500]),
+            new MockResponse('', ['http_code' => 500]),
+            new MockResponse('{"ok":true}', ['http_code' => 200]),
+        ]);
+
+        $failed = $proxy->handle($this->payload(), 'auto', false);
+        self::assertSame(500, $failed->getStatusCode());
+        self::assertSame(1, $candidate->modelConfig->getConsecutiveFailures());
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame(0, $candidate->modelConfig->getConsecutiveFailures());
+        self::assertNull($candidate->modelConfig->getUnavailableUntil());
+        self::assertTrue($candidate->modelConfig->isAvailable());
     }
 
     public function testNoCandidatesReturns503(): void
@@ -267,7 +437,30 @@ final class ChatCompletionProxyTest extends TestCase
         $response->sendContent();
         $streamed = (string) ob_get_clean();
 
+        // Первый чанк вычитывается при «заглядывании» в поток и не должен теряться.
+        self::assertStringContainsString('data: {"ok":true}', $streamed);
         self::assertStringContainsString('data: [DONE]', $streamed);
+    }
+
+    public function testStreamingErrorResponseDoesNotReadBodyTwice(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key], 'real-model');
+
+        // При stream=true клиент создаётся с buffer=false: повторный
+        // getContent() бросает "Cannot get the content of the response twice".
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse('{"error":"bad request"}', [
+                'http_code' => 400,
+                'response_headers' => ['content-type' => 'application/json'],
+            ]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', true);
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame('{"error":"bad request"}', $response->getContent());
+        self::assertSame('Provider A', $response->headers->get('X-Llgw-Provider'));
     }
 
     public function test429UsesExactResetTimeFromResponseBody(): void
@@ -350,6 +543,49 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertNotNull($key->getLastUsedAt());
     }
 
+    public function testAppliesProviderReasoningPolicy(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key], 'gpt-4o', ReasoningPolicy::MODE_OPENROUTER);
+
+        $captured = null;
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$captured) {
+            $captured = ['body' => $options['body'] ?? ''];
+
+            return new MockResponse(json_encode(['ok' => true]), ['http_code' => 200]);
+        });
+
+        $proxy = $this->proxy([$candidate], [], $client);
+        $proxy->handle($this->payload('auto', ['reasoning_effort' => 'high']), 'auto', false);
+
+        $body = json_decode($captured['body'], true);
+
+        // OpenRouter-диалект: reasoning_effort клиента заменён на reasoning.enabled=false.
+        self::assertSame(['enabled' => false], $body['reasoning']);
+        self::assertArrayNotHasKey('reasoning_effort', $body);
+    }
+
+    public function testLeavesReasoningUntouchedWithoutPolicy(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key]);
+
+        $captured = null;
+        $client = new MockHttpClient(function (string $method, string $url, array $options) use (&$captured) {
+            $captured = ['body' => $options['body'] ?? ''];
+
+            return new MockResponse(json_encode(['ok' => true]), ['http_code' => 200]);
+        });
+
+        $proxy = $this->proxy([$candidate], [], $client);
+        $proxy->handle($this->payload('auto', ['reasoning_effort' => 'high']), 'auto', false);
+
+        $body = json_decode($captured['body'], true);
+
+        self::assertSame('high', $body['reasoning_effort']);
+        self::assertArrayNotHasKey('reasoning', $body);
+    }
+
     /**
      * @param Candidate[] $candidates
      * @param MockResponse[] $responses
@@ -388,12 +624,19 @@ final class ChatCompletionProxyTest extends TestCase
     }
 
     /** @param ApiKey[] $keys */
-    private function candidate(string $providerName, array $keys, string $model = 'gpt-4o'): Candidate
-    {
+    private function candidate(
+        string $providerName,
+        array $keys,
+        string $model = 'gpt-4o',
+        ?string $reasoningMode = null,
+        ?array $reasoningParams = null,
+    ): Candidate {
         $provider = (new Provider())
             ->setName($providerName)
             ->setBaseUrl('https://' . strtolower(str_replace(' ', '-', $providerName)) . '.example.com')
-            ->setPriority(1);
+            ->setPriority(1)
+            ->setReasoningMode($reasoningMode)
+            ->setReasoningParams($reasoningParams);
 
         $modelConfig = (new ModelConfig())->setModelName($model);
 
@@ -412,6 +655,20 @@ final class ChatCompletionProxyTest extends TestCase
         return $key;
     }
 
+    private function modelScopedLimitBody(string $model): string
+    {
+        return (string) json_encode([
+            'error' => [
+                'message' => sprintf(
+                    '%s is limited for this account for now because recent requests were declined on content-policy grounds, and the shared allowance for such accounts is used up for this minute. Please retry in about 30 seconds. Other models on /v1/models are unaffected.',
+                    $model,
+                ),
+                'type' => 'rate_limit_exceeded',
+                'code' => 'rate_limit_exceeded',
+            ],
+        ]);
+    }
+
     /**
      * Логгер с заглушкой EntityManager: записи в БД не происходят,
      * но код логирования выполняется целиком.
@@ -422,9 +679,9 @@ final class ChatCompletionProxyTest extends TestCase
     }
 
     /** @return array<string, mixed> */
-    private function payload(string $model = 'auto'): array
+    private function payload(string $model = 'auto', array $extra = []): array
     {
-        return [
+        return $extra + [
             'model' => $model,
             'messages' => [['role' => 'user', 'content' => 'hi']],
         ];

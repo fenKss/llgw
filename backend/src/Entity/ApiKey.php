@@ -193,6 +193,36 @@ class ApiKey
         return $this->rateLimitRemaining !== 0;
     }
 
+    /**
+     * Снимает флаг «исчерпан», если окно сброса лимита уже прошло.
+     *
+     * Без этого ключ навсегда остаётся с is_exhausted = 1 и остатком 0:
+     * маршрутизация его уже использует (isAvailable смотрит на reset), а UI
+     * продолжает показывать «лимит исчерпан».
+     *
+     * @return bool было ли состояние устаревшим (нужно ли flush)
+     */
+    public function releaseExpiredLimit(?\DateTimeImmutable $now = null): bool
+    {
+        $now ??= new \DateTimeImmutable();
+
+        $blocked = $this->isExhausted || $this->rateLimitRemaining === 0;
+        if (!$blocked) {
+            return false;
+        }
+
+        // Окно сброса ещё идёт — ключ действительно недоступен.
+        if ($this->rateLimitReset !== null && $this->rateLimitReset > $now) {
+            return false;
+        }
+
+        $this->isExhausted = false;
+        $this->rateLimitRemaining = self::REMAINING_UNKNOWN;
+        $this->rateLimitReset = null;
+
+        return true;
+    }
+
     public function touch(?\DateTimeImmutable $now = null): self
     {
         $this->lastUsedAt = $now ?? new \DateTimeImmutable();

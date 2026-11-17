@@ -14,6 +14,7 @@ use App\Repository\ProviderRepository;
 use App\Repository\RequestLogRepository;
 use App\Service\ApiPresenter;
 use App\Service\KeyCipher;
+use App\Service\ReasoningPolicy;
 use App\Service\RouterService;
 use App\Service\UpstreamClient;
 use Doctrine\ORM\EntityManagerInterface;
@@ -48,9 +49,12 @@ class ProviderController
     #[Route('/providers', name: 'admin_providers_list', methods: ['GET'])]
     public function list(): JsonResponse
     {
+        $providers = $this->providerRepository->findAllWithDetails();
+        $this->releaseExpiredLimits($providers);
+
         $items = array_map(
             fn (Provider $provider): array => $this->presenter->provider($provider),
-            $this->providerRepository->findAllWithDetails(),
+            $providers,
         );
 
         return new JsonResponse(['data' => $items, 'total' => count($items)]);
@@ -74,7 +78,10 @@ class ProviderController
     #[Route('/providers/{id}', name: 'admin_providers_get', methods: ['GET'])]
     public function get(string $id): JsonResponse
     {
-        return new JsonResponse($this->presenter->provider($this->findProvider($id)));
+        $provider = $this->findProvider($id);
+        $this->releaseExpiredLimits([$provider]);
+
+        return new JsonResponse($this->presenter->provider($provider));
     }
 
     #[Route('/providers/{id}', name: 'admin_providers_update', methods: ['PUT', 'PATCH'])]
@@ -371,6 +378,27 @@ class ProviderController
 
     // --------------------------------------------------------------- helpers
 
+    /**
+     * Снимает устаревшие флаги exhausted: если окно rate_limit_reset прошло,
+     * ключ снова доступен, и UI не должен показывать «лимит».
+     *
+     * @param Provider[] $providers
+     */
+    private function releaseExpiredLimits(array $providers): void
+    {
+        $changed = false;
+
+        foreach ($providers as $provider) {
+            foreach ($provider->getApiKeys() as $apiKey) {
+                $changed = $apiKey->releaseExpiredLimit() || $changed;
+            }
+        }
+
+        if ($changed) {
+            $this->entityManager->flush();
+        }
+    }
+
     private function upstreamError(string $message): JsonResponse
     {
         return new JsonResponse([
@@ -397,6 +425,48 @@ class ProviderController
         if (array_key_exists('is_active', $payload)) {
             $provider->setIsActive((bool) $payload['is_active']);
         }
+        if (array_key_exists('reasoning_mode', $payload)) {
+            $mode = $payload['reasoning_mode'];
+            $provider->setReasoningMode($mode === null ? null : (string) $mode);
+        }
+        if (array_key_exists('reasoning_params', $payload)) {
+            $provider->setReasoningParams($this->reasoningParams($payload['reasoning_params']));
+        }
+
+        if ($provider->getReasoningMode() === ReasoningPolicy::MODE_CUSTOM
+            && ($provider->getReasoningParams() ?? []) === []
+        ) {
+            throw new BadRequestHttpException(
+                'Для режима "custom" заполните "reasoning_params": JSON-объект с параметрами запроса',
+            );
+        }
+    }
+
+    /**
+     * Произвольные параметры запроса для режима custom.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function reasoningParams(mixed $params): ?array
+    {
+        if ($params === null) {
+            return null;
+        }
+
+        if (!is_array($params) || ($params !== [] && array_is_list($params))) {
+            throw new BadRequestHttpException('Поле "reasoning_params" должно быть JSON-объектом');
+        }
+
+        foreach (ReasoningPolicy::RESERVED_KEYS as $field) {
+            if (array_key_exists($field, $params)) {
+                throw new BadRequestHttpException(sprintf(
+                    'Поле "reasoning_params.%s" переопределять нельзя',
+                    $field,
+                ));
+            }
+        }
+
+        return $params;
     }
 
     private function findProvider(string $id): Provider

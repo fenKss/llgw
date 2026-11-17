@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import LogsPanel from '../components/LogsPanel';
 import StatusBadge from '../components/StatusBadge';
 import type { Metrics } from '../types';
 import { formatDate, remainingLabel, timeLeft } from '../utils';
@@ -199,6 +200,8 @@ export default function Dashboard() {
               </table>
             )}
           </section>
+
+          <LogsPanel title="Последние запросы" defaultLimit={25} autoRefreshMs={10_000} />
         </>
       )}
     </div>

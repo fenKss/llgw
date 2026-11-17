@@ -132,6 +132,29 @@ final class RouterServiceTest extends TestCase
         self::assertSame([$exhausted], $candidates[0]->keys);
     }
 
+    public function testModelInCooldownIsSkippedUntilItExpires(): void
+    {
+        $provider = $this->provider('p', 1);
+        $provider->addApiKey($this->key());
+
+        $provider->addModelConfig(
+            $this->model('cooling')->setUnavailableUntil(new \DateTimeImmutable('+5 minutes')),
+        );
+
+        self::assertSame([], $this->router->buildCandidates([$provider], null));
+        self::assertSame([], $this->router->buildCandidates([$provider], 'cooling'));
+
+        // Истёкший кулдаун — модель снова участвует в роутинге.
+        $provider->addModelConfig(
+            $this->model('expired')->setUnavailableUntil(new \DateTimeImmutable('-1 second')),
+        );
+
+        $candidates = $this->router->buildCandidates([$provider], 'expired');
+
+        self::assertCount(1, $candidates);
+        self::assertSame('expired', $candidates[0]->modelName());
+    }
+
     public function testUnknownRemainingIsRankedAfterKnownRemaining(): void
     {
         $unknownProvider = $this->provider('unknown', 1);

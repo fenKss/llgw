@@ -25,6 +25,8 @@ class ApiPresenter
             'base_url' => $provider->getBaseUrl(),
             'priority' => $provider->getPriority(),
             'is_active' => $provider->isActive(),
+            'reasoning_mode' => $provider->getReasoningMode(),
+            'reasoning_params' => $provider->getReasoningParams(),
             'created_at' => $provider->getCreatedAt()->format(\DATE_ATOM),
             'keys_count' => count($keys),
             'available_keys' => count($availableKeys),
@@ -68,6 +70,9 @@ class ApiPresenter
             'model_name' => $model->getModelName(),
             'priority' => $model->getPriority(),
             'supports_streaming' => $model->isSupportsStreaming(),
+            'is_available' => $model->isAvailable(),
+            'consecutive_failures' => $model->getConsecutiveFailures(),
+            'unavailable_until' => $model->getUnavailableUntil()?->format(\DATE_ATOM),
         ];
     }
 
@@ -76,6 +81,7 @@ class ApiPresenter
         return [
             'id' => $log->getId()->toRfc4122(),
             'provider_id' => $log->getProvider()?->getId()->toRfc4122(),
+            'provider_name' => $log->getProvider()?->getName(),
             'key_preview' => $log->getKeyPreview(),
             'action' => $log->getAction(),
             'model' => $log->getModelName(),
@@ -92,12 +98,15 @@ class ApiPresenter
     /**
      * green  — ключ доступен и лимит не критичен (или ещё неизвестен);
      * yellow — лимит почти исчерпан;
-     * red    — ключ помечен exhausted / остаток 0.
+     * red    — ключ помечен exhausted / остаток 0 и окно сброса ещё не прошло.
+     *
+     * Важно: истёкший rate_limit_reset делает ключ снова доступным, поэтому
+     * статус считается от isAvailable(), а не от одного флага is_exhausted.
      */
     public function keyStatus(ApiKey $apiKey): string
     {
-        if ($apiKey->isExhausted() || $apiKey->getRateLimitRemaining() === 0) {
-            return $apiKey->isAvailable() ? 'yellow' : 'red';
+        if (!$apiKey->isAvailable()) {
+            return 'red';
         }
 
         $remaining = $apiKey->getRateLimitRemaining();

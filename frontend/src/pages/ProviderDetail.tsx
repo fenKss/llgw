@@ -1,34 +1,16 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
+import LogsPanel from '../components/LogsPanel';
 import Modal from '../components/Modal';
+import ReasoningFields from '../components/ReasoningFields';
 import StatusBadge from '../components/StatusBadge';
-import type { ApiKey, ModelConfig, Provider, RequestLog, UpstreamModel } from '../types';
+import { parseReasoningParams } from '../reasoning';
+import type { ApiKey, ModelConfig, Provider, ReasoningMode, UpstreamModel } from '../types';
 import { formatDate, remainingLabel, timeLeft } from '../utils';
 
 const EMPTY_MODEL = { model_name: '', priority: 100, supports_streaming: false };
-const LOG_LIMITS = [25, 50, 100, 200];
-
-/** Цвет статуса: 2xx — ок, 4xx — предупреждение, 5xx/нет ответа — ошибка. */
-function statusTone(code: number | null): 'green' | 'yellow' | 'red' {
-  if (code === null) {
-    return 'red';
-  }
-  if (code >= 200 && code < 300) {
-    return 'green';
-  }
-
-  return code >= 500 ? 'red' : 'yellow';
-}
-
-function prettyPayload(value: string): string {
-  try {
-    return JSON.stringify(JSON.parse(value), null, 2);
-  } catch {
-    return value;
-  }
-}
 
 export default function ProviderDetail() {
   const { id = '' } = useParams();
@@ -39,7 +21,14 @@ export default function ProviderDetail() {
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const [form, setForm] = useState({ name: '', base_url: '', priority: 100, is_active: true });
+  const [form, setForm] = useState({
+    name: '',
+    base_url: '',
+    priority: 100,
+    is_active: true,
+    reasoning_mode: null as ReasoningMode | null,
+    reasoning_params_text: '',
+  });
 
   const [modelModal, setModelModal] = useState(false);
   const [modelForm, setModelForm] = useState(EMPTY_MODEL);
@@ -57,31 +46,6 @@ export default function ProviderDetail() {
   const [upstreamPriority, setUpstreamPriority] = useState(100);
   const [upstreamStreaming, setUpstreamStreaming] = useState(true);
 
-  const [logs, setLogs] = useState<RequestLog[]>([]);
-  const [logsTotal, setLogsTotal] = useState(0);
-  const [logsLoading, setLogsLoading] = useState(false);
-  const [logsError, setLogsError] = useState<string | null>(null);
-  const [onlyErrors, setOnlyErrors] = useState(false);
-  const [logLimit, setLogLimit] = useState(50);
-  const [retentionDays, setRetentionDays] = useState<number | null>(null);
-  const [expandedLog, setExpandedLog] = useState<string | null>(null);
-
-  const loadLogs = useCallback(async () => {
-    setLogsLoading(true);
-    setLogsError(null);
-
-    try {
-      const page = await api.listLogs(id, { limit: logLimit, onlyErrors });
-      setLogs(page.data);
-      setLogsTotal(page.total);
-      setRetentionDays(page.retention_days);
-    } catch (exception) {
-      setLogsError(exception instanceof Error ? exception.message : String(exception));
-    } finally {
-      setLogsLoading(false);
-    }
-  }, [id, logLimit, onlyErrors]);
-
   const load = useCallback(async () => {
     try {
       const data = await api.getProvider(id);
@@ -91,6 +55,10 @@ export default function ProviderDetail() {
         base_url: data.base_url,
         priority: data.priority,
         is_active: data.is_active,
+        reasoning_mode: data.reasoning_mode,
+        reasoning_params_text: data.reasoning_params
+          ? JSON.stringify(data.reasoning_params, null, 2)
+          : '',
       });
       setError(null);
     } catch (exception) {
@@ -101,10 +69,6 @@ export default function ProviderDetail() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    void loadLogs();
-  }, [loadLogs]);
 
   const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
     setSaving(true);
@@ -236,7 +200,32 @@ export default function ProviderDetail() {
 
   const saveProvider = (event: FormEvent) => {
     event.preventDefault();
-    void run(() => api.updateProvider(provider.id, form), 'Настройки провайдера сохранены');
+
+    let reasoningParams: Record<string, unknown> | null = null;
+    try {
+      reasoningParams = parseReasoningParams(form.reasoning_params_text);
+
+      if (form.reasoning_mode === 'custom' && reasoningParams === null) {
+        throw new Error('Для режима «Свои параметры» заполните JSON-объект');
+      }
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : String(exception));
+
+      return;
+    }
+
+    void run(
+      () =>
+        api.updateProvider(provider.id, {
+          name: form.name,
+          base_url: form.base_url,
+          priority: form.priority,
+          is_active: form.is_active,
+          reasoning_mode: form.reasoning_mode,
+          reasoning_params: reasoningParams,
+        }),
+      'Настройки провайдера сохранены',
+    );
   };
 
   const removeProvider = () => {
@@ -248,18 +237,6 @@ export default function ProviderDetail() {
       await api.deleteProvider(provider.id);
       navigate('/providers');
     });
-  };
-
-  const clearLogs = () => {
-    if (!window.confirm('Удалить все записи лога запросов этого провайдера?')) {
-      return;
-    }
-
-    void run(async () => {
-      await api.clearLogs(provider.id);
-      setExpandedLog(null);
-      await loadLogs();
-    }, 'Лог запросов очищен');
   };
 
   const submitModel = async (event: FormEvent) => {
@@ -322,19 +299,14 @@ export default function ProviderDetail() {
           </h1>
           <p className="muted">
             <code>{provider.base_url}</code> · приоритет {provider.priority}
+            {provider.reasoning_mode && <> · reasoning: <code>{provider.reasoning_mode}</code></>}
           </p>
         </div>
         <div className="row">
-          <button
-            className="btn"
-            type="button"
-            onClick={() => {
-              void load();
-              void loadLogs();
-            }}
-          >
+          <button className="btn" type="button" onClick={() => void load()}>
             Обновить
-          </button>          <button className="btn btn-danger" type="button" onClick={removeProvider}>
+          </button>
+          <button className="btn btn-danger" type="button" onClick={removeProvider}>
             Удалить
           </button>
         </div>
@@ -347,47 +319,59 @@ export default function ProviderDetail() {
         <div className="card-head">
           <h2>Настройки</h2>
         </div>
-        <form className="form form-row" onSubmit={saveProvider}>
-          <label className="field">
-            <span>Название</span>
-            <input
-              value={form.name}
-              onChange={(event) => setForm({ ...form, name: event.target.value })}
-              required
-              maxLength={100}
-            />
-          </label>
-          <label className="field grow">
-            <span>Base URL</span>
-            <input
-              value={form.base_url}
-              onChange={(event) => setForm({ ...form, base_url: event.target.value })}
-              required
-            />
-            <small className="muted">
-              Можно корень API, базу с версией или полный URL .../chat/completions.
-            </small>
-          </label>
-          <label className="field field-sm">
-            <span>Приоритет</span>
-            <input
-              type="number"
-              min={0}
-              value={form.priority}
-              onChange={(event) => setForm({ ...form, priority: Number(event.target.value) })}
-            />
-          </label>
-          <label className="checkbox field-sm">
-            <input
-              type="checkbox"
-              checked={form.is_active}
-              onChange={(event) => setForm({ ...form, is_active: event.target.checked })}
-            />
-            <span>Активен</span>
-          </label>
-          <button className="btn btn-primary" type="submit" disabled={saving}>
-            Сохранить
-          </button>
+        <form className="form" onSubmit={saveProvider}>
+          <div className="form-row">
+            <label className="field">
+              <span>Название</span>
+              <input
+                value={form.name}
+                onChange={(event) => setForm({ ...form, name: event.target.value })}
+                required
+                maxLength={100}
+              />
+            </label>
+            <label className="field grow">
+              <span>Base URL</span>
+              <input
+                value={form.base_url}
+                onChange={(event) => setForm({ ...form, base_url: event.target.value })}
+                required
+              />
+              <small className="muted">
+                Можно корень API, базу с версией или полный URL .../chat/completions.
+              </small>
+            </label>
+            <label className="field field-sm">
+              <span>Приоритет</span>
+              <input
+                type="number"
+                min={0}
+                value={form.priority}
+                onChange={(event) => setForm({ ...form, priority: Number(event.target.value) })}
+              />
+            </label>
+            <label className="checkbox field-sm">
+              <input
+                type="checkbox"
+                checked={form.is_active}
+                onChange={(event) => setForm({ ...form, is_active: event.target.checked })}
+              />
+              <span>Активен</span>
+            </label>
+          </div>
+
+          <ReasoningFields
+            mode={form.reasoning_mode}
+            paramsText={form.reasoning_params_text}
+            onModeChange={(mode) => setForm({ ...form, reasoning_mode: mode })}
+            onParamsChange={(text) => setForm({ ...form, reasoning_params_text: text })}
+          />
+
+          <div className="form-actions">
+            <button className="btn btn-primary" type="submit" disabled={saving}>
+              Сохранить
+            </button>
+          </div>
         </form>
       </section>
 
@@ -543,142 +527,7 @@ export default function ProviderDetail() {
         )}
       </section>
 
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2>Логи запросов</h2>
-            <p className="muted small">
-              Статус и модель пишутся всегда, тело ответа — только при ошибке.
-              {retentionDays !== null ? ` Храним ${retentionDays} дн.` : ''}
-            </p>
-          </div>
-          <div className="row">
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={onlyErrors}
-                onChange={(event) => setOnlyErrors(event.target.checked)}
-              />
-              <span>Только ошибки</span>
-            </label>
-            <label className="field field-sm">
-              <span>Записей</span>
-              <select value={logLimit} onChange={(event) => setLogLimit(Number(event.target.value))}>
-                {LOG_LIMITS.map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button className="btn btn-sm" type="button" onClick={() => void loadLogs()} disabled={logsLoading}>
-              Обновить
-            </button>
-            <button
-              className="btn btn-danger btn-sm"
-              type="button"
-              onClick={clearLogs}
-              disabled={saving || logsLoading}
-            >
-              Очистить
-            </button>
-          </div>
-        </div>
-
-        {logsError && <div className="alert alert-error">{logsError}</div>}
-
-        {logs.length === 0 ? (
-          <p className="empty">
-            {logsLoading
-              ? 'Загружаю лог…'
-              : onlyErrors
-                ? 'Ошибок нет — все запросы к провайдеру прошли успешно.'
-                : 'Обращений к провайдеру пока не было.'}
-          </p>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Время</th>
-                <th>Статус</th>
-                <th>Модель</th>
-                <th>Ключ</th>
-                <th>Длит.</th>
-                <th>Запрос</th>
-                <th>Детали</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((log) => {
-                const hasDetails = log.is_error && (log.error !== null || log.response_body !== null);
-                const expanded = expandedLog === log.id;
-
-                return (
-                  <Fragment key={log.id}>
-                    <tr>
-                      <td className="muted">{formatDate(log.created_at)}</td>
-                      <td>
-                        <span className={`badge badge-${statusTone(log.status_code)}`}>
-                          {log.status_code === null ? 'нет ответа' : log.status_code}
-                        </span>
-                      </td>
-                      <td>
-                        <code>{log.model ?? '—'}</code>
-                      </td>
-                      <td>
-                        <code>{log.key_preview ?? '—'}</code>
-                      </td>
-                      <td className="muted">{log.duration_ms} мс</td>
-                      <td className="muted">
-                        {log.action === 'models.list' ? 'список моделей' : 'chat'}
-                        {log.is_stream ? ' · SSE' : ''}
-                      </td>
-                      <td>
-                        {hasDetails ? (
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            type="button"
-                            onClick={() => setExpandedLog(expanded ? null : log.id)}
-                          >
-                            {expanded ? 'Скрыть' : 'Показать'}
-                          </button>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                    </tr>
-                    {expanded && (
-                      <tr className="log-detail">
-                        <td colSpan={7}>
-                          {log.error && (
-                            <>
-                              <div className="log-detail-title">Ошибка</div>
-                              <pre>{log.error}</pre>
-                            </>
-                          )}
-                          {log.response_body && (
-                            <>
-                              <div className="log-detail-title">Тело ответа</div>
-                              <pre>{prettyPayload(log.response_body)}</pre>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-
-        {logs.length > 0 && (
-          <p className="muted small log-summary">
-            Показано {logs.length} из {logsTotal}
-            {onlyErrors ? ' ошибок' : ' записей'}
-          </p>
-        )}
-      </section>
+      <LogsPanel providerId={id} />
 
       {modelsPickerOpen && (
         <Modal title="Модели провайдера" onClose={() => setModelsPickerOpen(false)} wide>

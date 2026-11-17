@@ -36,6 +36,38 @@ class RequestLogRepository extends ServiceEntityRepository
         return $qb->getQuery()->getResult();
     }
 
+    /**
+     * Последние записи по всем провайдерам — для Dashboard.
+     *
+     * @return RequestLog[]
+     */
+    public function findLatest(int $limit = 50, bool $onlyErrors = false): array
+    {
+        $qb = $this->createQueryBuilder('l')
+            ->leftJoin('l.provider', 'p')
+            ->addSelect('p')
+            ->orderBy('l.createdAt', 'DESC')
+            ->addOrderBy('l.id', 'DESC')
+            ->setMaxResults(max(1, $limit));
+
+        if ($onlyErrors) {
+            $qb->andWhere('l.statusCode IS NULL OR l.statusCode < 200 OR l.statusCode >= 300');
+        }
+
+        return $qb->getQuery()->getResult();
+    }
+
+    public function countAll(bool $onlyErrors = false): int
+    {
+        $qb = $this->createQueryBuilder('l')->select('COUNT(l.id)');
+
+        if ($onlyErrors) {
+            $qb->andWhere('l.statusCode IS NULL OR l.statusCode < 200 OR l.statusCode >= 300');
+        }
+
+        return (int) $qb->getQuery()->getSingleScalarResult();
+    }
+
     public function countByProvider(Provider $provider, bool $onlyErrors = false): int
     {
         $qb = $this->createQueryBuilder('l')

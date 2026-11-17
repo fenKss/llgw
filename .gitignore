@@ -3,7 +3,11 @@
 /backend/var/
 /backend/.env.local
 /backend/.env.*.local
+/backend/.env.bak.*
 /backend/public/bundles/
+
+# Бэкапы
+/backups/
 
 # Frontend
 /frontend/node_modules/

@@ -73,6 +73,11 @@ paths:
         При `stream: true` выбираются только модели с `supports_streaming = true`,
         ответ пробрасывается как SSE.
 
+        Если у провайдера настроено отключение reasoning (`reasoning_mode`),
+        прокси подставляет его параметры (`reasoning_effort: "none"`,
+        `reasoning: {"enabled": false}` и т.п.) и удаляет конфликтующие
+        reasoning-поля из запроса клиента. Настройка провайдера имеет приоритет.
+
         Все заголовки ответа провайдера с префиксом `X-` (например
         `X-RateLimit-*`, `X-Request-Id`) пробрасываются клиенту без изменений.
         Служебные `X-Accel-*`, `X-Powered-By` и поддельные `X-Llgw-*` не
@@ -497,6 +502,36 @@ paths:
         '204':
           description: Лог очищен
 
+  /admin/logs:
+    get:
+      tags: [Admin]
+      summary: Последние обращения по всем провайдерам
+      description: |
+        Тот же формат, что и в логе конкретного провайдера, но записи по всем
+        провайдерам сразу — используется на Dashboard. Записи старше
+        `REQUEST_LOG_RETENTION_DAYS` удаляются при чтении.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: only_errors
+          in: query
+          description: Только неуспешные запросы (не-2xx и транспортные ошибки)
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestLogPage'
+
   /admin/metrics:
     get:
       tags: [Admin]
@@ -622,6 +657,30 @@ components:
         is_active:
           type: boolean
           default: true
+        reasoning_mode:
+          type: string
+          nullable: true
+          enum: [openai, openrouter, qwen, glm, custom]
+          description: |
+            Как прокси отключает reasoning у этого провайдера:
+            `null` — не трогать запрос клиента;
+            `openai` — `reasoning_effort: "none"` (OpenAI и совместимые, например Pollinations);
+            `openrouter` — `reasoning: {"enabled": false}`;
+            `qwen` — `enable_thinking: false`;
+            `glm` — `thinking: {"type": "disabled"}`;
+            `custom` — параметры из `reasoning_params`.
+
+            Настройка провайдера главнее клиента: конфликтующие reasoning-поля
+            из запроса клиента удаляются.
+        reasoning_params:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: |
+            Произвольные параметры запроса для `reasoning_mode = custom`.
+            Ключи `model`, `messages` и `stream` переопределять запрещено.
+          example:
+            reasoning_effort: none
 
     Provider:
       allOf:
@@ -675,6 +734,20 @@ components:
             provider_id:
               type: string
               format: uuid
+            is_available:
+              type: boolean
+              description: >-
+                false, если модель временно в кулдауне после серии ошибок
+                провайдера (5xx, upstream_rejected и т.п.) и сейчас
+                пропускается роутером
+            consecutive_failures:
+              type: integer
+              description: Ошибок провайдера подряд с последнего успешного ответа
+            unavailable_until:
+              type: string
+              format: date-time
+              nullable: true
+              description: До какого времени модель пропускается роутером (кулдаун)
 
     ApiKey:
       type: object
@@ -705,11 +778,18 @@ components:
           nullable: true
         is_exhausted:
           type: boolean
+          description: |
+            Ключ помечен исчерпанным. Флаг снимается автоматически, когда
+            проходит `rate_limit_reset` (ключ снова доступен).
         is_available:
           type: boolean
+          description: Ключ можно использовать прямо сейчас
         status:
           type: string
           enum: [green, yellow, red]
+          description: |
+            green — доступен; yellow — остаток лимита ≤ 5; red — недоступен
+            (exhausted и окно `rate_limit_reset` ещё не прошло).
         created_at:
           type: string
           format: date-time
@@ -723,6 +803,10 @@ components:
         provider_id:
           type: string
           format: uuid
+        provider_name:
+          type: string
+          nullable: true
+          example: OpenRouter
         key_preview:
           type: string
           nullable: true
@@ -801,6 +885,13 @@ components:
                 type: integer
               supports_streaming:
                 type: boolean
+              is_available:
+                type: boolean
+                description: Модель не в кулдауне и участвует в роутинге
+              unavailable_until:
+                type: string
+                format: date-time
+                nullable: true
               keys_available:
                 type: integer
 

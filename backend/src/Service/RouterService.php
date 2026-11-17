@@ -74,6 +74,12 @@ class RouterService
                     continue;
                 }
 
+                // Модель в кулдауне после серии ошибок провайдера: пропускаем,
+                // пока не истечёт unavailable_until.
+                if (!$modelConfig->isAvailable($now)) {
+                    continue;
+                }
+
                 $candidates[] = new Candidate($provider, $modelConfig, $keys);
             }
         }

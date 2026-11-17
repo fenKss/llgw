@@ -34,6 +34,20 @@ class ModelConfig
     #[ORM\Column]
     private bool $supportsStreaming = false;
 
+    /**
+     * Сколько запросов подряд упало по вине провайдера (5xx, upstream_rejected
+     * и т.п.). На успешном ответе сбрасывается в 0.
+     */
+    #[ORM\Column(type: Types::INTEGER)]
+    private int $consecutiveFailures = 0;
+
+    /**
+     * До какого времени модель пропускается роутером (кулдаун после серии
+     * ошибок провайдера). null — модель доступна.
+     */
+    #[ORM\Column(type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $unavailableUntil = null;
+
     public function __construct()
     {
         $this->id = Uuid::v4();
@@ -95,5 +109,40 @@ class ModelConfig
         $this->supportsStreaming = $supportsStreaming;
 
         return $this;
+    }
+
+    public function getConsecutiveFailures(): int
+    {
+        return $this->consecutiveFailures;
+    }
+
+    public function setConsecutiveFailures(int $consecutiveFailures): self
+    {
+        $this->consecutiveFailures = max(0, $consecutiveFailures);
+
+        return $this;
+    }
+
+    public function getUnavailableUntil(): ?\DateTimeImmutable
+    {
+        return $this->unavailableUntil;
+    }
+
+    public function setUnavailableUntil(?\DateTimeImmutable $unavailableUntil): self
+    {
+        $this->unavailableUntil = $unavailableUntil;
+
+        return $this;
+    }
+
+    /**
+     * Участвует ли модель в роутинге прямо сейчас. Истёкший кулдаун
+     * автоматически «оживляет» её.
+     */
+    public function isAvailable(?\DateTimeImmutable $now = null): bool
+    {
+        $now ??= new \DateTimeImmutable();
+
+        return $this->unavailableUntil === null || $this->unavailableUntil <= $now;
     }
 }

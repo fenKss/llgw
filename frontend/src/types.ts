@@ -1,5 +1,8 @@
 export type KeyStatus = 'green' | 'yellow' | 'red';
 
+/** Как провайдер просит выключать reasoning. */
+export type ReasoningMode = 'openai' | 'openrouter' | 'qwen' | 'glm' | 'custom';
+
 export interface ApiKey {
   id: string;
   provider_id: string;
@@ -29,6 +32,8 @@ export interface Provider {
   base_url: string;
   priority: number;
   is_active: boolean;
+  reasoning_mode: ReasoningMode | null;
+  reasoning_params: Record<string, unknown> | null;
   created_at: string;
   keys_count: number;
   available_keys: number;
@@ -47,6 +52,7 @@ export interface UpstreamModel {
 export interface RequestLog {
   id: string;
   provider_id: string;
+  provider_name: string | null;
   key_preview: string | null;
   action: string;
   model: string | null;

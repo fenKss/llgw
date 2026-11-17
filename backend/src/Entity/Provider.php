@@ -37,6 +37,22 @@ class Provider
     #[ORM\Column]
     private bool $isActive = true;
 
+    /**
+     * Как выключать reasoning у этого провайдера:
+     * null — не трогать payload, openai | openrouter | qwen | glm — пресет,
+     * custom — произвольные параметры из $reasoningParams.
+     */
+    #[ORM\Column(length: 32, nullable: true)]
+    #[Assert\Choice(
+        choices: ['openai', 'openrouter', 'qwen', 'glm', 'custom'],
+        message: 'Неизвестный вариант отключения reasoning',
+    )]
+    private ?string $reasoningMode = null;
+
+    /** @var array<string, mixed>|null */
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $reasoningParams = null;
+
     #[ORM\Column(type: Types::DATETIME_IMMUTABLE)]
     private \DateTimeImmutable $createdAt;
 
@@ -105,6 +121,34 @@ class Provider
     public function setIsActive(bool $isActive): self
     {
         $this->isActive = $isActive;
+
+        return $this;
+    }
+
+    public function getReasoningMode(): ?string
+    {
+        return $this->reasoningMode;
+    }
+
+    public function setReasoningMode(?string $reasoningMode): self
+    {
+        $mode = $reasoningMode === null ? null : trim($reasoningMode);
+
+        $this->reasoningMode = $mode === '' ? null : $mode;
+
+        return $this;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function getReasoningParams(): ?array
+    {
+        return $this->reasoningParams;
+    }
+
+    /** @param array<string, mixed>|null $reasoningParams */
+    public function setReasoningParams(?array $reasoningParams): self
+    {
+        $this->reasoningParams = $reasoningParams;
 
         return $this;
     }
