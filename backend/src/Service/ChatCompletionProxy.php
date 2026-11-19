@@ -648,7 +648,14 @@ class ChatCompletionProxy
 
         if ($limit->hasRemaining()) {
             $apiKey->setRateLimitRemaining($limit->remaining);
-            $apiKey->setRateLimitReset($limit->resetAt);
+            // remaining=0 без времени сброса: без дефолтного reset ключ выпал
+            // бы из роутинга навсегда — трафик в него больше не идёт, и узнать
+            // настоящее время сброса неоткуда.
+            $apiKey->setRateLimitReset(
+                $limit->resetAt ?? ($limit->remaining > 0
+                    ? null
+                    : new \DateTimeImmutable('+' . self::DEFAULT_EXHAUST_SECONDS . ' seconds')),
+            );
 
             if ($limit->remaining > 0) {
                 $apiKey->setIsExhausted(false);

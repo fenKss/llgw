@@ -23,7 +23,7 @@ class ApiKeyRepository extends ServiceEntityRepository
             ->addSelect('p')
             ->join('k.provider', 'p')
             ->orderBy('p.priority', 'ASC')
-            ->addOrderBy('k.lastUsedAt', 'ASC')
+            ->addOrderBy('k.createdAt', 'ASC')
             ->getQuery()
             ->getResult();
     }

@@ -175,6 +175,17 @@ class ApiKey
     }
 
     /**
+     * Обычно дата создания выставляется конструктором; сеттер нужен для
+     * импорта и тестов (порядок ключей у провайдера определяется им).
+     */
+    public function setCreatedAt(\DateTimeImmutable $createdAt): self
+    {
+        $this->createdAt = $createdAt;
+
+        return $this;
+    }
+
+    /**
      * Готов ли ключ к использованию прямо сейчас?
      * Ключ с истёкшим rate_limit_reset автоматически «оживает».
      */

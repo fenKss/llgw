@@ -93,25 +93,99 @@ final class RouterServiceTest extends TestCase
         self::assertSame('stream-only', $streaming[0]->modelName());
     }
 
-    public function testKeysAreOrderedByLastUsedAtAndExhaustedAreSkipped(): void
+    public function testKeysAreOrderedByCreationAndExhaustedAreSkipped(): void
     {
         $provider = $this->provider('p', 1);
         $provider->addModelConfig($this->model('gpt-4o'));
 
-        $fresh = $this->key();
-        $usedLongAgo = $this->key()->setLastUsedAt(new \DateTimeImmutable('-1 hour'));
-        $usedRecently = $this->key()->setLastUsedAt(new \DateTimeImmutable('-1 minute'));
-        $exhausted = $this->key()->setIsExhausted(true);
+        $oldest = $this->key(new \DateTimeImmutable('-3 hours'));
+        $middle = $this->key(new \DateTimeImmutable('-2 hours'));
+        $newest = $this->key(new \DateTimeImmutable('-1 hour'));
+        $exhausted = $this->key(new \DateTimeImmutable('-4 hours'))->setIsExhausted(true);
 
-        $provider->addApiKey($usedRecently);
+        // Порядок добавления намеренно перемешан: он не должен влиять на выбор.
+        $provider->addApiKey($newest);
         $provider->addApiKey($exhausted);
-        $provider->addApiKey($fresh);
-        $provider->addApiKey($usedLongAgo);
+        $provider->addApiKey($oldest);
+        $provider->addApiKey($middle);
 
         $candidates = $this->router->buildCandidates([$provider], 'gpt-4o');
 
-        // Ключи без last_used_at (null -> 0) идут первыми, затем по времени использования.
-        self::assertSame([$fresh, $usedLongAgo, $usedRecently], $candidates[0]->keys);
+        self::assertSame([$oldest, $middle, $newest], $candidates[0]->keys);
+    }
+
+    public function testUsageDoesNotChangeKeyOrder(): void
+    {
+        $provider = $this->provider('p', 1);
+        $provider->addModelConfig($this->model('gpt-4o'));
+
+        $primary = $this->key(new \DateTimeImmutable('-2 hours'));
+        $secondary = $this->key(new \DateTimeImmutable('-1 hour'));
+
+        $provider->addApiKey($secondary);
+        $provider->addApiKey($primary);
+
+        // Имитируем успешный запрос через основной ключ.
+        $primary->touch();
+
+        $candidates = $this->router->buildCandidates([$provider], 'gpt-4o');
+
+        // Раньше (сортировка по last_used_at) ключ уезжал в конец, теперь — нет.
+        self::assertSame([$primary, $secondary], $candidates[0]->keys);
+    }
+
+    public function testPrimaryKeyIsSkippedUntilItsLimitResets(): void
+    {
+        $provider = $this->provider('p', 1);
+        $provider->addModelConfig($this->model('gpt-4o'));
+
+        $primary = $this->key(new \DateTimeImmutable('-2 hours'));
+        $secondary = $this->key(new \DateTimeImmutable('-1 hour'));
+
+        $provider->addApiKey($primary);
+        $provider->addApiKey($secondary);
+
+        $primary
+            ->setIsExhausted(true)
+            ->setRateLimitRemaining(0)
+            ->setRateLimitReset(new \DateTimeImmutable('+1 hour'));
+
+        $beforeReset = $this->router->buildCandidates([$provider], 'gpt-4o');
+        self::assertSame([$secondary], $beforeReset[0]->keys);
+
+        // Окно сброса прошло — снова работаем основным ключом.
+        $afterReset = $this->router->buildCandidates(
+            [$provider],
+            'gpt-4o',
+            false,
+            new \DateTimeImmutable('+2 hours'),
+        );
+        self::assertSame([$primary, $secondary], $afterReset[0]->keys);
+    }
+
+    public function testKeysCreatedAtTheSameTimeHaveStableOrder(): void
+    {
+        $createdAt = new \DateTimeImmutable('-1 hour');
+        $first = $this->key($createdAt);
+        $second = $this->key($createdAt);
+
+        $forward = $this->provider('forward', 1);
+        $forward->addModelConfig($this->model('gpt-4o'));
+        $forward->addApiKey($first);
+        $forward->addApiKey($second);
+
+        $backward = $this->provider('backward', 1);
+        $backward->addModelConfig($this->model('gpt-4o'));
+        $backward->addApiKey($second);
+        $backward->addApiKey($first);
+
+        $firstOrder = $this->router->availableKeys($forward);
+        $secondOrder = $this->router->availableKeys($backward);
+
+        // Тай-брейк по id: порядок не зависит от порядка в коллекции Doctrine
+        // и не меняется между запросами.
+        self::assertCount(2, $firstOrder);
+        self::assertSame($firstOrder, $secondOrder);
     }
 
     public function testKeyBecomesAvailableAgainAfterRateLimitReset(): void
@@ -186,8 +260,14 @@ final class RouterServiceTest extends TestCase
             ->setPriority($priority);
     }
 
-    private function key(): ApiKey
+    private function key(?\DateTimeImmutable $createdAt = null): ApiKey
     {
-        return new ApiKey();
+        $key = new ApiKey();
+
+        if ($createdAt !== null) {
+            $key->setCreatedAt($createdAt);
+        }
+
+        return $key;
     }
 }

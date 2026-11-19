@@ -57,6 +57,30 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertFalse($key->isExhausted());
     }
 
+    public function testZeroRemainingWithoutResetKeepsKeyRecoverable(): void
+    {
+        $key = $this->apiKey('key-1');
+        $candidate = $this->candidate('Provider A', [$key]);
+
+        $proxy = $this->proxy([$candidate], [
+            new MockResponse(json_encode(['ok' => true]), [
+                'http_code' => 200,
+                'response_headers' => [
+                    'content-type' => 'application/json',
+                    'x-ratelimit-remaining' => '0',
+                ],
+            ]),
+        ]);
+
+        $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(0, $key->getRateLimitRemaining());
+        // Провайдер не прислал время сброса — ключ всё равно не должен
+        // «застрять» недоступным навсегда.
+        self::assertNotNull($key->getRateLimitReset());
+        self::assertFalse($key->isAvailable());
+    }
+
     public function test429MarksKeyExhaustedAndTriesNextKey(): void
     {
         $first = $this->apiKey('key-1');

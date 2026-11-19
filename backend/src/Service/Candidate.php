@@ -14,7 +14,7 @@ use App\Entity\Provider;
 final class Candidate
 {
     /**
-     * @param ApiKey[] $keys ключи в порядке предпочтения (наименее использованные первыми)
+     * @param ApiKey[] $keys ключи в порядке предпочтения (старейший первым; следующий берётся только при исчерпании предыдущего)
      */
     public function __construct(
         public readonly Provider $provider,
