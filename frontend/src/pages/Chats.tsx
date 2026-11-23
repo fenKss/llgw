@@ -5,6 +5,7 @@ import { api } from '../api';
 import { createChatId, useChat } from '../chat/ChatContext';
 import type { ChatMessage } from '../chat/ChatContext';
 import type { Provider, UpstreamModel } from '../types';
+import Modal from '../components/Modal';
 
 function contentToString(value: unknown): string {
   if (typeof value === 'string') {
@@ -180,6 +181,23 @@ export default function Chats() {
   const [addError, setAddError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
+  // Custom provider mode (test before register)
+  const [customForm, setCustomForm] = useState({
+    base_url: '',
+    key: '',
+  });
+  const [customError, setCustomError] = useState<string | null>(null);
+  const [customLoading, setCustomLoading] = useState(false);
+
+  // Register custom provider modal
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [registerForm, setRegisterForm] = useState({
+    name: '',
+    priority: 100,
+  });
+  const [registerError, setRegisterError] = useState<string | null>(null);
+  const [registerSaving, setRegisterSaving] = useState(false);
+
   const modelsCache = useRef<Map<string, UpstreamModel[]>>(new Map());
   const modelsRequest = useRef(0);
   const inFlight = useRef<Set<string>>(new Set());
@@ -213,6 +231,51 @@ export default function Chats() {
       setModelsError(null);
       setModelsLoading(false);
 
+      return;
+    }
+
+    // Custom provider mode - use cached models or load from custom endpoint
+    if (id === '__custom__') {
+      const cached = modelsCache.current.get('__custom__');
+      if (cached && !force) {
+        setModels(cached);
+        setModelsError(null);
+        setModelsLoading(false);
+        return;
+      }
+
+      if (!activeSession?.customProvider?.baseUrl || !activeSession?.customProvider?.key) {
+        setModels([]);
+        setModelsLoading(false);
+        return;
+      }
+
+      setModelsLoading(true);
+      setModelsError(null);
+
+      try {
+        const response = await api.listCustomModels({
+          base_url: activeSession.customProvider.baseUrl,
+          key: activeSession.customProvider.key,
+        });
+        if (requestId !== modelsRequest.current) {
+          return;
+        }
+
+        modelsCache.current.set('__custom__', response.data);
+        setModels(response.data);
+      } catch (exception) {
+        if (requestId !== modelsRequest.current) {
+          return;
+        }
+
+        setModels([]);
+        setModelsError(exception instanceof Error ? exception.message : String(exception));
+      } finally {
+        if (requestId === modelsRequest.current) {
+          setModelsLoading(false);
+        }
+      }
       return;
     }
 
@@ -296,7 +359,23 @@ export default function Chats() {
       return;
     }
 
-    updateSession(activeSession.id, { providerId: nextProviderId, model: '' });
+    if (nextProviderId === '__custom__') {
+      setCustomForm({ base_url: '', key: '' });
+      setModels([]);
+      setCustomError(null);
+      updateSession(activeSession.id, {
+        providerId: '__custom__',
+        model: '',
+        customProvider: { baseUrl: '', key: '' },
+      });
+      return;
+    }
+
+    updateSession(activeSession.id, {
+      providerId: nextProviderId,
+      model: '',
+      customProvider: null,
+    });
     setNotice(null);
   };
 
@@ -343,6 +422,82 @@ export default function Chats() {
     }
   };
 
+  const loadCustomModels = async () => {
+    if (!activeSession || !customForm.base_url.trim() || !customForm.key.trim()) {
+      setCustomError('Заполните Base URL и ключ');
+      return;
+    }
+
+    setCustomLoading(true);
+    setCustomError(null);
+    setModels([]);
+
+    try {
+      const response = await api.listCustomModels({
+        base_url: customForm.base_url.trim(),
+        key: customForm.key.trim(),
+      });
+      setModels(response.data);
+      modelsCache.current.set('__custom__', response.data);
+      updateSession(activeSession.id, {
+        customProvider: {
+          baseUrl: customForm.base_url.trim(),
+          key: customForm.key.trim(),
+        },
+      });
+      setNotice(`Загружено моделей: ${response.data.length}`);
+    } catch (exception) {
+      setCustomError(exception instanceof Error ? exception.message : String(exception));
+    } finally {
+      setCustomLoading(false);
+    }
+  };
+
+  const openRegisterModal = () => {
+    if (!activeSession?.customProvider) return;
+    setRegisterForm({
+      name: '',
+      priority: 100,
+    });
+    setRegisterError(null);
+    setRegisterOpen(true);
+  };
+
+  const closeRegisterModal = () => {
+    setRegisterOpen(false);
+  };
+
+  const submitRegister = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!activeSession?.customProvider) return;
+
+    setRegisterSaving(true);
+    setRegisterError(null);
+
+    try {
+      const provider = await api.registerCustomProvider({
+        name: registerForm.name,
+        base_url: activeSession.customProvider.baseUrl,
+        priority: registerForm.priority,
+        is_active: true,
+        key: activeSession.customProvider.key,
+      });
+
+      setRegisterOpen(false);
+      await loadProviders();
+      updateSession(activeSession.id, {
+        providerId: provider.id,
+        model: '',
+        customProvider: null,
+      });
+      setNotice(`Провайдер «${provider.name}» создан и ключ привязан`);
+    } catch (exception) {
+      setRegisterError(exception instanceof Error ? exception.message : String(exception));
+    } finally {
+      setRegisterSaving(false);
+    }
+  };
+
   const send = async () => {
     if (!activeSession || providerId === '' || activeSession.model === '' || input.trim() === '') {
       return;
@@ -378,15 +533,31 @@ export default function Chats() {
     abortControllers.current.set(session.id, controller);
 
     try {
-      const response = await api.chatWithProvider(
-        providerId,
-        {
-          model: session.model,
-          messages: history,
-          stream: session.stream,
-        },
-        controller.signal,
-      );
+      const custom = session.customProvider;
+      let response: Response;
+
+      if (custom) {
+        response = await api.chatWithCustom(
+          {
+            model: session.model,
+            messages: history,
+            stream: session.stream,
+            base_url: custom.baseUrl,
+            key: custom.key,
+          },
+          controller.signal,
+        );
+      } else {
+        response = await api.chatWithProvider(
+          providerId,
+          {
+            model: session.model,
+            messages: history,
+            stream: session.stream,
+          },
+          controller.signal,
+        );
+      }
 
       const contentType = response.headers.get('content-type') ?? '';
 
@@ -604,6 +775,10 @@ export default function Chats() {
                     onChange={(event) => changeProvider(event.target.value)}
                   >
                     <option value="">— выберите —</option>
+                    <option value="__custom__" disabled>
+                      ————
+                    </option>
+                    <option value="__custom__">🔧 Custom (ввести base_url + ключ)</option>
                     {providers.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
@@ -613,6 +788,56 @@ export default function Chats() {
                     ))}
                   </select>
                 </label>
+
+                {providerId === '__custom__' && (
+                  <>
+                    <div className="field grow">
+                      <span>Base URL</span>
+                      <input
+                        value={customForm.base_url}
+                        onChange={(event) => setCustomForm({ ...customForm, base_url: event.target.value })}
+                        placeholder="https://api.example.com/v1"
+                      />
+                    </div>
+                    <div className="field grow">
+                      <span>API-ключ</span>
+                      <input
+                        type="password"
+                        value={customForm.key}
+                        onChange={(event) => setCustomForm({ ...customForm, key: event.target.value })}
+                        placeholder="sk-..."
+                      />
+                    </div>
+                    <div className="field chat-field-action">
+                      <span>&nbsp;</span>
+                      <button
+                        className="btn btn-primary"
+                        type="button"
+                        onClick={loadCustomModels}
+                        disabled={customLoading || !customForm.base_url.trim() || !customForm.key.trim()}
+                      >
+                        {customLoading ? 'Загрузка…' : 'Подтянуть модели'}
+                      </button>
+                    </div>
+                    {activeSession?.customProvider?.baseUrl && (
+                      <div className="field chat-field-action">
+                        <span>&nbsp;</span>
+                        <button
+                          className="btn"
+                          type="button"
+                          onClick={openRegisterModal}
+                        >
+                          Зарегистрировать как провайдера
+                        </button>
+                      </div>
+                    )}
+                    {customError && (
+                      <div className="field grow alert alert-error" style={{ minWidth: '100%' }}>
+                        {customError}
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <label className="field grow">
                   <span>Фильтр моделей</span>
@@ -784,6 +1009,56 @@ export default function Chats() {
           )}
         </div>
       </section>
-    </div>
+
+    {registerOpen && (
+      <Modal title="Зарегистрировать как провайдера" onClose={closeRegisterModal}>
+        <form className="form" onSubmit={submitRegister}>
+          <label className="field">
+            <span>Название</span>
+            <input
+              value={registerForm.name}
+              onChange={(event) =>
+                setRegisterForm({ ...registerForm, name: event.target.value })
+              }
+              placeholder="Мой провайдер"
+              required
+              maxLength={100}
+            />
+          </label>
+          <label className="field">
+            <span>Base URL</span>
+            <input
+              value={activeSession?.customProvider?.baseUrl ?? ''}
+              readOnly
+              className="muted"
+            />
+            <small className="muted">Предзаполнено из текущей сессии</small>
+          </label>
+          <label className="field">
+            <span>Глобальный приоритет</span>
+            <input
+              type="number"
+              min={0}
+              value={registerForm.priority}
+              onChange={(event) =>
+                setRegisterForm({ ...registerForm, priority: Number(event.target.value) })
+              }
+            />
+          </label>
+
+          {registerError && <div className="alert alert-error">{registerError}</div>}
+
+          <div className="form-actions">
+            <button className="btn" type="button" onClick={closeRegisterModal}>
+              Отмена
+            </button>
+            <button className="btn btn-primary" type="submit" disabled={registerSaving}>
+              {registerSaving ? 'Сохранение…' : 'Создать и привязать ключ'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    )}
+  </div>
   );
 }

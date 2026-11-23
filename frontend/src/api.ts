@@ -17,6 +17,16 @@ export interface ProviderInput {
   reasoning_params?: Record<string, unknown> | null;
 }
 
+export interface CustomProviderInput {
+  name: string;
+  base_url: string;
+  priority: number;
+  is_active: boolean;
+  key: string;
+  reasoning_mode?: ReasoningMode | null;
+  reasoning_params?: Record<string, unknown> | null;
+}
+
 export interface ChatCompletionInput {
   model: string;
   messages: Array<{ role: string; content: string }>;
@@ -184,5 +194,67 @@ export const api = {
     }
 
     return response;
+  },
+
+  /**
+   * Подтянуть модели по base_url + key без привязки к провайдеру.
+   */
+  listCustomModels: (payload: {
+    base_url: string;
+    key: string;
+  }): Promise<{ data: UpstreamModel[]; total: number }> =>
+    request('/admin/custom/models', { method: 'POST', json: payload }),
+
+  /**
+   * Чат с кастомным провайдером (base_url + key).
+   */
+  chatWithCustom: async (
+    payload: ChatCompletionInput & { base_url: string; key: string },
+    signal?: AbortSignal,
+  ): Promise<Response> => {
+    const response = await fetch('/admin/custom/chat/completions', {
+      method: 'POST',
+      headers: {
+        Accept: payload.stream ? 'text/event-stream' : 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      let message = `HTTP ${response.status}`;
+      if (text !== '') {
+        try {
+          const data = JSON.parse(text) as { error?: { message?: string } };
+          if (typeof data?.error?.message === 'string' && data.error.message !== '') {
+            message = data.error.message;
+          }
+        } catch {
+          message = text;
+        }
+      }
+
+      throw new ApiError(message, response.status);
+    }
+
+    return response;
+  },
+
+  /**
+   * Зарегистрировать кастомного провайдера с ключом.
+   */
+  registerCustomProvider: async (payload: CustomProviderInput) => {
+    const { key, ...providerData } = payload;
+    const provider = await request<Provider>('/admin/providers', {
+      method: 'POST',
+      json: providerData,
+    });
+    await request<ApiKey>(`/admin/providers/${provider.id}/keys`, {
+      method: 'POST',
+      json: { key },
+    });
+    return provider;
   },
 };

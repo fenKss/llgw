@@ -18,6 +18,11 @@ export interface ChatSession {
   stream: boolean;
   messages: ChatMessage[];
   createdAt: number;
+  /** Для кастомного провайдера, добавленного вручную */
+  customProvider?: {
+    baseUrl: string;
+    key: string;
+  } | null;
 }
 
 export const DEFAULT_CHAT_TITLE = 'Новый чат';
@@ -39,6 +44,7 @@ function newSession(): ChatSession {
     stream: true,
     messages: [],
     createdAt: Date.now(),
+    customProvider: null,
   };
 }
 
@@ -57,7 +63,9 @@ interface ChatContextValue {
   resetSession: (id: string) => void;
   updateSession: (
     id: string,
-    patch: Partial<Pick<ChatSession, 'providerId' | 'model' | 'stream'>>,
+    patch: Partial<
+      Pick<ChatSession, 'providerId' | 'model' | 'stream' | 'customProvider'>
+    >,
   ) => void;
   addMessage: (sessionId: string, message: ChatMessage) => void;
   updateMessage: (
@@ -111,7 +119,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateSession = useCallback(
-    (id: string, patch: Partial<Pick<ChatSession, 'providerId' | 'model' | 'stream'>>) => {
+    (
+      id: string,
+      patch: Partial<
+        Pick<
+          ChatSession,
+          'providerId' | 'model' | 'stream' | 'customProvider'
+        >
+      >,
+    ) => {
       setState((current) => ({
         ...current,
         sessions: current.sessions.map((session) =>
