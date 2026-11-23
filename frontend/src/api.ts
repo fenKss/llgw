@@ -17,6 +17,12 @@ export interface ProviderInput {
   reasoning_params?: Record<string, unknown> | null;
 }
 
+export interface ChatCompletionInput {
+  model: string;
+  messages: Array<{ role: string; content: string }>;
+  stream?: boolean;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -140,4 +146,43 @@ export const api = {
     request<void>(`/admin/providers/${providerId}/logs`, { method: 'DELETE' }),
 
   metrics: () => request<Metrics>('/admin/metrics'),
+
+  /**
+   * Прямой чат с выбранным провайдером (playground).
+   * Возвращает сырой Response: при stream=true тело — SSE-поток.
+   */
+  chatWithProvider: async (
+    providerId: string,
+    payload: ChatCompletionInput,
+    signal?: AbortSignal,
+  ): Promise<Response> => {
+    const response = await fetch(`/admin/providers/${providerId}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Accept: payload.stream ? 'text/event-stream' : 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      let message = `HTTP ${response.status}`;
+      if (text !== '') {
+        try {
+          const data = JSON.parse(text) as { error?: { message?: string } };
+          if (typeof data?.error?.message === 'string' && data.error.message !== '') {
+            message = data.error.message;
+          }
+        } catch {
+          message = text;
+        }
+      }
+
+      throw new ApiError(message, response.status);
+    }
+
+    return response;
+  },
 };

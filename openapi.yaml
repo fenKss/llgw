@@ -352,6 +352,65 @@ paths:
         '204':
           description: Удалена
 
+  /admin/providers/{id}/chat/completions:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    post:
+      tags: [Admin]
+      summary: Прямой чат с конкретным провайдером (playground)
+      description: |
+        Отправляет запрос в `POST <base_url>/chat/completions` выбранного
+        провайдера, минуя общий роутинг по пулу. Модель может отсутствовать в
+        `model_config` — это позволяет проверить её из списка `/models` и затем
+        добавить в пул.
+
+        Ключи перебираются как в основном прокси: `429` помечает ключ
+        `exhausted` и берётся следующий, `5xx` повторяется с backoff.
+        История сообщений на бэкенде не сохраняется: её хранит только вкладка
+        браузера.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderChatRequest'
+      responses:
+        '200':
+          description: |
+            Ответ провайдера. При `stream: true` — SSE-поток.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          description: Некорректный запрос или у провайдера нет ключей
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Провайдер не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Все ключи провайдера исчерпаны
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '5XX':
+          description: Провайдер недоступен или вернул 5xx
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /admin/providers/{id}/keys:
     parameters:
       - $ref: '#/components/parameters/ProviderId'
@@ -591,6 +650,35 @@ components:
           type: string
           default: auto
           description: Имя модели или `auto`
+        messages:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [role, content]
+            properties:
+              role:
+                type: string
+                enum: [system, user, assistant, tool]
+              content:
+                type: string
+        stream:
+          type: boolean
+          default: false
+        temperature:
+          type: number
+        max_tokens:
+          type: integer
+      additionalProperties: true
+
+    ProviderChatRequest:
+      type: object
+      required: [model, messages]
+      properties:
+        model:
+          type: string
+          description: Имя модели у выбранного провайдера; может отсутствовать в пуле
+          example: glm-4.5-flash
         messages:
           type: array
           minItems: 1

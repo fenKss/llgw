@@ -18,6 +18,12 @@ export default function Layout({ children }: { children: ReactNode }) {
             <span className="nav-icon">◉</span> Dashboard
           </NavLink>
           <NavLink
+            to="/chats"
+            className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+          >
+            <span className="nav-icon">✎</span> Чаты
+          </NavLink>
+          <NavLink
             to="/providers"
             className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
           >
