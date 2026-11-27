@@ -13,6 +13,10 @@ info:
     используется, пока у него не кончится лимит; затем берётся следующий.
     При 429 ключ помечается `exhausted` и берётся следующий; когда ключи провайдера
     закончились — происходит failover к следующему провайдеру.
+
+    При HTTP 502 провайдер целиком отключается на час (`unavailable_until`),
+    и запрос сразу уходит следующему кандидату; `POST
+    /admin/providers/{id}/availability` возвращает его в пул досрочно.
   version: 1.0.0
 servers:
   - url: http://localhost:8100
@@ -259,6 +263,29 @@ paths:
       responses:
         '204':
           description: Удалён
+
+  /admin/providers/{id}/availability:
+    parameters:
+      - $ref: '#/components/parameters/ProviderId'
+    post:
+      tags: [Admin]
+      summary: Досрочно вернуть провайдера в пул
+      description: |
+        Снимает кулдаун `unavailable_until`, выставленный автоматически после
+        HTTP 502. Пригодится, если причина сбоя уже устранена.
+      responses:
+        '200':
+          description: Провайдер снова доступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Provider'
+        '404':
+          description: Провайдер не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /admin/providers/{id}/models:
     parameters:
@@ -782,6 +809,16 @@ components:
             created_at:
               type: string
               format: date-time
+            is_available:
+              type: boolean
+              description: >-
+                false, если провайдер временно исключён из роутинга после
+                HTTP 502 и сейчас пропускается до unavailable_until
+            unavailable_until:
+              type: string
+              format: date-time
+              nullable: true
+              description: До какого времени провайдер не используется в роутинге
             keys_count:
               type: integer
             available_keys:

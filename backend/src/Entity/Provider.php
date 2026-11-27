@@ -38,6 +38,15 @@ class Provider
     private bool $isActive = true;
 
     /**
+     * До какого времени провайдер пропускается роутером. Выставляется
+     * автоматически, если провайдер вернул 502 (шлюз недоступен): час
+     * запросы к нему не отправляются, трафик идёт следующим кандидатам.
+     * null — провайдер доступен (при учёте is_active).
+     */
+    #[ORM\Column(type: Types::DATETIME_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $unavailableUntil = null;
+
+    /**
      * Как выключать reasoning у этого провайдера:
      * null — не трогать payload, openai | openrouter | qwen | glm — пресет,
      * custom — произвольные параметры из $reasoningParams.
@@ -123,6 +132,29 @@ class Provider
         $this->isActive = $isActive;
 
         return $this;
+    }
+
+    public function getUnavailableUntil(): ?\DateTimeImmutable
+    {
+        return $this->unavailableUntil;
+    }
+
+    public function setUnavailableUntil(?\DateTimeImmutable $unavailableUntil): self
+    {
+        $this->unavailableUntil = $unavailableUntil;
+
+        return $this;
+    }
+
+    /**
+     * Участвует ли провайдер в роутинге прямо сейчас. Истёкший кулдаун
+     * автоматически «оживляет» его, без отдельной задачи очистки.
+     */
+    public function isAvailable(?\DateTimeImmutable $now = null): bool
+    {
+        $now ??= new \DateTimeImmutable();
+
+        return $this->unavailableUntil === null || $this->unavailableUntil <= $now;
     }
 
     public function getReasoningMode(): ?string

@@ -108,6 +108,9 @@ export const api = {
   deleteProvider: (id: string) =>
     request<void>(`/admin/providers/${id}`, { method: 'DELETE' }),
 
+  resetProviderAvailability: (id: string) =>
+    request<Provider>(`/admin/providers/${id}/availability`, { method: 'POST' }),
+
   addModel: (providerId: string, payload: { model_name: string; priority: number; supports_streaming: boolean }) =>
     request<ModelConfig>(`/admin/providers/${providerId}/models`, { method: 'POST', json: payload }),
 

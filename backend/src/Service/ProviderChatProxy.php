@@ -33,6 +33,9 @@ class ProviderChatProxy
     private const DEFAULT_EXHAUST_SECONDS = 60;
     private const STREAM_TIMEOUT_SECONDS = 10.0;
 
+    /** 502 — сломан шлюз провайдера: выключаем его на час, как в основном прокси. */
+    private const PROVIDER_UNAVAILABLE_SECONDS = 3600;
+
     public function __construct(
         private RouterService $router,
         private UpstreamClient $upstream,
@@ -167,6 +170,26 @@ class ProviderChatProxy
                     $lastStatus = $status;
                     $this->logAttempt($provider, $apiKey, $model, $status, $startedAt, $stream, null, $body);
 
+                    if ($status === 502) {
+                        $until = (new \DateTimeImmutable())->modify(
+                            sprintf('+%d seconds', self::PROVIDER_UNAVAILABLE_SECONDS),
+                        );
+                        $provider->setUnavailableUntil($until);
+                        $this->entityManager->flush();
+
+                        $this->logger->warning('Провайдер отключён после HTTP 502 в чате', [
+                            'provider' => $provider->getName(),
+                            'model' => $model,
+                            'unavailable_until' => $until->format(\DATE_ATOM),
+                        ]);
+
+                        return $this->error(
+                            $lastError,
+                            'provider_error',
+                            $status,
+                        );
+                    }
+
                     $this->logger->warning('Ошибка провайдера в чате, retry', [
                         'provider' => $provider->getName(),
                         'status' => $status,
@@ -228,6 +251,10 @@ class ProviderChatProxy
 
     private function recordSuccess(ApiKey $apiKey, RateLimitInfo $limit): void
     {
+        // Ответ пришёл — значит провайдер жив; ручной тест в плейграунде
+        // снимает кулдаун, выставленный после 502.
+        $apiKey->getProvider()?->setUnavailableUntil(null);
+
         $apiKey->touch();
 
         if ($limit->hasRemaining()) {

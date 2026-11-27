@@ -25,6 +25,8 @@ class ApiPresenter
             'base_url' => $provider->getBaseUrl(),
             'priority' => $provider->getPriority(),
             'is_active' => $provider->isActive(),
+            'is_available' => $provider->isAvailable(),
+            'unavailable_until' => $provider->getUnavailableUntil()?->format(\DATE_ATOM),
             'reasoning_mode' => $provider->getReasoningMode(),
             'reasoning_params' => $provider->getReasoningParams(),
             'created_at' => $provider->getCreatedAt()->format(\DATE_ATOM),

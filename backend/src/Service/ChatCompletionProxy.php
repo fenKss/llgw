@@ -62,6 +62,12 @@ class ChatCompletionProxy
     /** Длительность кулдауна модели в секундах. */
     private const MODEL_COOLDOWN_SECONDS = 300;
 
+    /**
+     * 502 означает, что сломан сам шлюз провайдера, а не конкретная модель
+     * или ключ. Такого провайдера выключаем целиком на час.
+     */
+    private const PROVIDER_UNAVAILABLE_SECONDS = 3600;
+
     public function __construct(
         private RouterService $router,
         private UpstreamClient $upstream,
@@ -113,6 +119,12 @@ class ChatCompletionProxy
         $failedModels = [];
 
         foreach ($candidates as $candidate) {
+            // Провайдер мог быть выключен на предыдущей итерации этого же
+            // запроса (502): остальные его модели тоже пропускаем.
+            if (!$candidate->provider->isAvailable()) {
+                continue;
+            }
+
             // Если у всех ключей провайдера 429 относится именно к этой модели,
             // уводим модель в кулдаун, но не выключаем ключи целиком.
             $modelLimitedUntil = null;
@@ -222,8 +234,17 @@ class ChatCompletionProxy
                         $lastFailureStatus = $status;
                         $lastFailureMessage = $lastError;
                         $lastCandidate = $candidate;
-                        $this->markModelFailure($candidate, $failedModels);
                         $this->logAttempt($candidate, $apiKey, $status, $startedAt, $stream, null, $body);
+
+                        // 502 — сломан шлюз провайдера: ни retry, ни другой
+                        // ключ не помогут. Выключаем провайдера на час и сразу
+                        // переходим к следующему кандидату.
+                        if ($status === 502) {
+                            $this->disableProvider($candidate);
+                            break 2;
+                        }
+
+                        $this->markModelFailure($candidate, $failedModels);
                         $this->logger->warning('Ошибка провайдера, retry', [
                             'provider' => $candidate->provider->getName(),
                             'status' => $status,
@@ -642,8 +663,35 @@ class ChatCompletionProxy
         $this->entityManager->flush();
     }
 
+    /**
+     * Выключает провайдера на PROVIDER_UNAVAILABLE_SECONDS: роутер перестанет
+     * отдавать ему запросы, пока не истечёт unavailable_until.
+     */
+    private function disableProvider(Candidate $candidate): void
+    {
+        $provider = $candidate->provider;
+        $until = (new \DateTimeImmutable())->modify(
+            sprintf('+%d seconds', self::PROVIDER_UNAVAILABLE_SECONDS),
+        );
+
+        $provider->setUnavailableUntil($until);
+        $this->entityManager->flush();
+
+        $this->logger->warning('Провайдер отключён после HTTP 502', [
+            'provider' => $provider->getName(),
+            'model' => $candidate->modelName(),
+            'unavailable_until' => $until->format(\DATE_ATOM),
+        ]);
+    }
+
     private function recordSuccess(Candidate $candidate, ApiKey $apiKey, RateLimitInfo $limit): void
     {
+        // Успешный ответ подтверждает, что провайдер снова работает:
+        // подчищаем истёкший кулдаун, если он остался в БД.
+        if ($candidate->provider->getUnavailableUntil() !== null) {
+            $candidate->provider->setUnavailableUntil(null);
+        }
+
         $apiKey->touch();
 
         if ($limit->hasRemaining()) {

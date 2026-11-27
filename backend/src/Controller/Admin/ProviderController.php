@@ -321,6 +321,21 @@ class ProviderController
         return new JsonResponse($this->presenter->apiKey($apiKey));
     }
 
+    /**
+     * Досрочно вернуть провайдера в пул после автоматического отключения
+     * (например, если он ответил 502, а проблему уже починили).
+     */
+    #[Route('/providers/{id}/availability', name: 'admin_providers_availability_reset', methods: ['POST'])]
+    public function resetAvailability(string $id): JsonResponse
+    {
+        $provider = $this->findProvider($id);
+        $provider->setUnavailableUntil(null);
+
+        $this->entityManager->flush();
+
+        return new JsonResponse($this->presenter->provider($provider));
+    }
+
     #[Route('/providers/{id}/keys/{keyId}/reset', name: 'admin_keys_reset', methods: ['POST'])]
     public function resetKey(string $id, string $keyId): JsonResponse
     {
@@ -389,6 +404,13 @@ class ProviderController
         $changed = false;
 
         foreach ($providers as $provider) {
+            // Истёкший кулдаун провайдера (после 502) тоже чистим, чтобы UI
+            // не показывал «недоступен» и в БД не копились старые значения.
+            if ($provider->getUnavailableUntil() !== null && $provider->isAvailable()) {
+                $provider->setUnavailableUntil(null);
+                $changed = true;
+            }
+
             foreach ($provider->getApiKeys() as $apiKey) {
                 $changed = $apiKey->releaseExpiredLimit() || $changed;
             }

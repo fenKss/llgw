@@ -229,6 +229,31 @@ final class RouterServiceTest extends TestCase
         self::assertSame('expired', $candidates[0]->modelName());
     }
 
+    public function testProviderInCooldownIsSkippedUntilItExpires(): void
+    {
+        $cooling = $this->provider('cooling', 1)
+            ->setUnavailableUntil(new \DateTimeImmutable('+1 hour'));
+        $cooling->addModelConfig($this->model('gpt-4o'));
+        $cooling->addApiKey($this->key());
+
+        $good = $this->provider('good', 2);
+        $good->addModelConfig($this->model('gpt-4o'));
+        $good->addApiKey($this->key());
+
+        $candidates = $this->router->buildCandidates([$cooling, $good], 'gpt-4o');
+
+        self::assertCount(1, $candidates);
+        self::assertSame('good', $candidates[0]->provider->getName());
+
+        // Кулдаун истёк — провайдер снова участвует в роутинге.
+        $cooling->setUnavailableUntil(new \DateTimeImmutable('-1 second'));
+
+        $candidates = $this->router->buildCandidates([$cooling, $good], 'gpt-4o');
+
+        self::assertCount(2, $candidates);
+        self::assertSame('cooling', $candidates[0]->provider->getName());
+    }
+
     public function testUnknownRemainingIsRankedAfterKnownRemaining(): void
     {
         $unknownProvider = $this->provider('unknown', 1);

@@ -29,7 +29,9 @@ class ModelsController
         $models = [];
 
         foreach ($this->providerRepository->findActiveWithDetails() as $provider) {
-            if (!$this->router->hasAvailableKey($provider)) {
+            // Провайдер в кулдауне после 502 сейчас не обслуживает запросы —
+            // не показываем его модели как доступные.
+            if (!$provider->isAvailable() || !$this->router->hasAvailableKey($provider)) {
                 continue;
             }
 

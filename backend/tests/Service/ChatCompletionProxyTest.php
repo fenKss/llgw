@@ -239,6 +239,37 @@ final class ChatCompletionProxyTest extends TestCase
         self::assertSame('Upstream service rejected the request.', $body['error']['message']);
     }
 
+    public function test502DisablesProviderForAnHourAndFailsOver(): void
+    {
+        $keyA = $this->apiKey('key-a');
+        $keyB = $this->apiKey('key-b');
+
+        $providerA = $this->candidate('Provider A', [$keyA], 'model-a');
+        $providerB = $this->candidate('Provider B', [$keyB], 'model-b');
+
+        $proxy = $this->proxy([$providerA, $providerB], [
+            // 502: повторять запрос или пробовать другой ключ бессмысленно.
+            new MockResponse('bad gateway', ['http_code' => 502]),
+            new MockResponse(json_encode(['provider' => 'B']), ['http_code' => 200]),
+        ]);
+
+        $response = $proxy->handle($this->payload(), 'auto', false);
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('{"provider":"B"}', $response->getContent());
+        self::assertSame('Provider B', $response->headers->get('X-Llgw-Provider'));
+
+        $until = $providerA->provider->getUnavailableUntil();
+        self::assertNotNull($until);
+
+        $diff = $until->getTimestamp() - time();
+        self::assertGreaterThanOrEqual(3590, $diff);
+        self::assertLessThanOrEqual(3610, $diff);
+
+        self::assertFalse($providerA->provider->isAvailable(new \DateTimeImmutable('+30 minutes')));
+        self::assertTrue($providerA->provider->isAvailable(new \DateTimeImmutable('+61 minutes')));
+    }
+
     public function testReturns429WhenEverythingIsExhausted(): void
     {
         $key = $this->apiKey('key-1');

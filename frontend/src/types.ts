@@ -32,6 +32,8 @@ export interface Provider {
   base_url: string;
   priority: number;
   is_active: boolean;
+  is_available: boolean;
+  unavailable_until: string | null;
   reasoning_mode: ReasoningMode | null;
   reasoning_params: Record<string, unknown> | null;
   created_at: string;
@@ -89,6 +91,8 @@ export interface ProviderStat {
   name: string;
   priority: number;
   is_active: boolean;
+  is_available: boolean;
+  unavailable_until: string | null;
   models_count: number;
   keys_count: number;
   available_keys: number;

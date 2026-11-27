@@ -12,6 +12,17 @@ import { formatDate, remainingLabel, timeLeft } from '../utils';
 
 const EMPTY_MODEL = { model_name: '', priority: 100, supports_streaming: false };
 
+function minutesLabel(minutes: number): string {
+  if (minutes >= 1440 && minutes % 1440 === 0) {
+    return `${minutes / 1440} дн.`;
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    return `${minutes / 60} ч.`;
+  }
+
+  return `${minutes} мин.`;
+}
+
 export default function ProviderDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -36,6 +47,9 @@ export default function ProviderDetail() {
 
   const [keyModal, setKeyModal] = useState(false);
   const [keyValue, setKeyValue] = useState('');
+
+  const [keyTimeModal, setKeyTimeModal] = useState<ApiKey | null>(null);
+  const [keyTimeMinutes, setKeyTimeMinutes] = useState(60);
 
   const [modelsPickerOpen, setModelsPickerOpen] = useState(false);
   const [upstreamModels, setUpstreamModels] = useState<UpstreamModel[]>([]);
@@ -270,6 +284,31 @@ export default function ProviderDetail() {
     }
   };
 
+  const openKeyTimeModal = (key: ApiKey) => {
+    const resetAt = key.rate_limit_reset ? new Date(key.rate_limit_reset).getTime() : 0;
+    const minutesLeft = resetAt > Date.now() ? Math.ceil((resetAt - Date.now()) / 60_000) : 60;
+
+    setKeyTimeMinutes(Math.max(1, minutesLeft));
+    setKeyTimeModal(key);
+  };
+
+  const submitKeyTime = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!keyTimeModal) {
+      return;
+    }
+
+    const minutes = Math.max(1, Math.round(keyTimeMinutes));
+    const ok = await run(
+      () => api.exhaustKey(provider.id, keyTimeModal.id, minutes * 60),
+      `Ключ будет недоступен ${minutesLabel(minutes)}`,
+    );
+
+    if (ok) {
+      setKeyTimeModal(null);
+    }
+  };
+
   const openModelModal = (model?: ModelConfig) => {
     if (model) {
       setEditingModel(model);
@@ -296,6 +335,11 @@ export default function ProviderDetail() {
           <h1>
             {provider.name}
             {!provider.is_active && <span className="tag">выключен</span>}
+            {!provider.is_available && (
+              <span className="badge badge-red" title={formatDate(provider.unavailable_until)}>
+                недоступен до {formatDate(provider.unavailable_until)}
+              </span>
+            )}
           </h1>
           <p className="muted">
             <code>{provider.base_url}</code> · приоритет {provider.priority}
@@ -303,6 +347,18 @@ export default function ProviderDetail() {
           </p>
         </div>
         <div className="row">
+          {!provider.is_available && (
+            <button
+              className="btn"
+              type="button"
+              disabled={saving}
+              onClick={() =>
+                void run(() => api.resetProviderAvailability(provider.id), 'Провайдер возвращён в пул')
+              }
+            >
+              Вернуть в пул
+            </button>
+          )}
           <button className="btn" type="button" onClick={() => void load()}>
             Обновить
           </button>
@@ -496,9 +552,10 @@ export default function ProviderDetail() {
                       className="btn btn-ghost btn-sm"
                       type="button"
                       disabled={saving}
-                      onClick={() => void run(() => api.exhaustKey(provider.id, key.id), 'Ключ помечен exhausted')}
+                      title="Пометить ключ недоступным на заданное время"
+                      onClick={() => openKeyTimeModal(key)}
                     >
-                      Exhaust
+                      Exhaust…
                     </button>
                     <button
                       className="btn btn-ghost btn-sm"
@@ -721,6 +778,63 @@ export default function ProviderDetail() {
               </button>
               <button className="btn btn-primary" type="submit" disabled={saving || keyValue.trim() === ''}>
                 Добавить
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {keyTimeModal && (
+        <Modal title="Время недоступности ключа" onClose={() => setKeyTimeModal(null)}>
+          <form className="form" onSubmit={(event) => void submitKeyTime(event)}>
+            <p className="muted">
+              Ключ <code>{keyTimeModal.key_preview}</code> будет помечен exhausted и вернётся в
+              роутинг автоматически.
+            </p>
+
+            <label className="field">
+              <span>Сделать недоступным на (минут)</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={keyTimeMinutes}
+                onChange={(event) => setKeyTimeMinutes(Number(event.target.value))}
+                required
+                autoFocus
+              />
+              <small className="muted">
+                Оживёт примерно{' '}
+                {formatDate(
+                  new Date(Date.now() + Math.max(1, keyTimeMinutes) * 60_000).toISOString(),
+                )}
+                . Сейчас: {timeLeft(keyTimeModal.rate_limit_reset)}.
+              </small>
+            </label>
+
+            <div className="row">
+              {[5, 30, 60, 240, 1440].map((minutes) => (
+                <button
+                  key={minutes}
+                  className="btn btn-ghost btn-sm"
+                  type="button"
+                  onClick={() => setKeyTimeMinutes(minutes)}
+                >
+                  {minutesLabel(minutes)}
+                </button>
+              ))}
+            </div>
+
+            <div className="form-actions">
+              <button className="btn" type="button" onClick={() => setKeyTimeModal(null)}>
+                Отмена
+              </button>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={saving || !Number.isFinite(keyTimeMinutes) || keyTimeMinutes < 1}
+              >
+                Применить
               </button>
             </div>
           </form>

@@ -102,6 +102,14 @@ export default function Dashboard() {
                         <td>
                           <Link to={`/providers/${provider.id}`}>{provider.name}</Link>
                           {!provider.is_active && <span className="tag">off</span>}
+                          {!provider.is_available && (
+                            <span
+                              className="badge badge-red badge-inline"
+                              title={`Недоступен до ${formatDate(provider.unavailable_until)}`}
+                            >
+                              502 cooldown
+                            </span>
+                          )}
                         </td>
                         <td>{provider.priority}</td>
                         <td>{provider.models_count}</td>

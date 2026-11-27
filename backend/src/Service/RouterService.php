@@ -60,6 +60,12 @@ class RouterService
                 continue;
             }
 
+            // Провайдер в кулдауне (например, после 502) временно исключён
+            // из пула, пока не истечёт unavailable_until.
+            if (!$provider->isAvailable($now)) {
+                continue;
+            }
+
             // Провайдер без единого доступного ключа не рассматривается вовсе:
             // failover на другого провайдера произойдёт сразу.
             $keys = $this->availableKeys($provider, $now);

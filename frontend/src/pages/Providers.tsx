@@ -131,6 +131,14 @@ export default function Providers() {
                 <tr key={provider.id}>
                   <td>
                     <Link to={`/providers/${provider.id}`}>{provider.name}</Link>
+                    {!provider.is_available && (
+                      <span
+                        className="badge badge-red badge-inline"
+                        title={`Недоступен до ${formatDate(provider.unavailable_until)}`}
+                      >
+                        недоступен
+                      </span>
+                    )}
                     {provider.reasoning_mode && (
                       <span className="badge badge-muted" title="Reasoning отключается настройкой провайдера">
                         reasoning: {provider.reasoning_mode}

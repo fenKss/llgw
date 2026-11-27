@@ -77,6 +77,8 @@ class MetricsController
                 'name' => $provider->getName(),
                 'priority' => $provider->getPriority(),
                 'is_active' => $provider->isActive(),
+                'is_available' => $provider->isAvailable(),
+                'unavailable_until' => $provider->getUnavailableUntil()?->format(\DATE_ATOM),
                 'models_count' => $provider->getModelConfigs()->count(),
                 'keys_count' => count($providerKeys),
                 'available_keys' => count(array_filter($providerKeys, static fn (ApiKey $key): bool => $key->isAvailable())),
@@ -114,7 +116,7 @@ class MetricsController
         $models = [];
 
         foreach ($providers as $provider) {
-            if (!$provider->isActive()) {
+            if (!$provider->isActive() || !$provider->isAvailable()) {
                 continue;
             }
 
