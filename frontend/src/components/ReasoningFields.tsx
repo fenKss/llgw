@@ -24,15 +24,16 @@ export default function ReasoningFields({ mode, paramsText, onModeChange, onPara
             onModeChange(value === '' ? null : (value as ReasoningMode));
           }}
         >
-          <option value="">Не трогать (по умолчанию)</option>
+          <option value="">Не менять (по умолчанию)</option>
           {REASONING_PRESETS.map((preset) => (
             <option key={preset.value} value={preset.value}>
               {preset.label}
             </option>
           ))}
         </select>
-        <small className="muted">
-          Провайдер переопределяет reasoning-поля клиента. В запрос уйдёт: <code>{reasoningPreview(mode)}</code>
+        <small className="field-hint">
+          Поля reasoning из запроса будут заменены. В запрос уйдёт:{' '}
+          <code>{reasoningPreview(mode)}</code>
         </small>
       </label>
 
@@ -46,8 +47,9 @@ export default function ReasoningFields({ mode, paramsText, onModeChange, onPara
             placeholder={'{\n  "reasoning_effort": "none"\n}'}
             spellCheck={false}
           />
-          <small className="muted">
-            Ключи <code>model</code>, <code>messages</code> и <code>stream</code> переопределять нельзя.
+          <small className="field-hint">
+            Ключи <code>model</code>, <code>messages</code> и <code>stream</code> переопределять
+            нельзя.
           </small>
         </label>
       )}

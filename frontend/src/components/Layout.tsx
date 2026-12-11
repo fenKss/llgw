@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router-dom';
 import type { ReactNode } from 'react';
+import Icon from './Icon';
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
@@ -14,25 +15,36 @@ export default function Layout({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="nav">
-          <NavLink to="/" end className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>
-            <span className="nav-icon">◉</span> Dashboard
+          <div className="nav-label">Меню</div>
+          <NavLink
+            to="/"
+            end
+            className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+          >
+            <Icon name="dashboard" className="nav-icon" />
+            Dashboard
           </NavLink>
           <NavLink
             to="/chats"
             className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
           >
-            <span className="nav-icon">✎</span> Чаты
+            <Icon name="chat" className="nav-icon" />
+            Чаты
           </NavLink>
           <NavLink
             to="/providers"
             className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
           >
-            <span className="nav-icon">▤</span> Провайдеры
+            <Icon name="provider" className="nav-icon" />
+            Провайдеры
           </NavLink>
         </nav>
 
         <div className="sidebar-footer">
-          <div className="muted small">OpenAI-compatible API</div>
+          <div className="sidebar-footer-head">
+            <Icon name="bolt" size={13} />
+            <span>OpenAI-compatible API</span>
+          </div>
           <code>/v1/chat/completions</code>
           <code>/v1/models</code>
         </div>

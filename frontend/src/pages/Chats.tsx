@@ -5,7 +5,17 @@ import { api } from '../api';
 import { createChatId, useChat } from '../chat/ChatContext';
 import type { ChatMessage } from '../chat/ChatContext';
 import type { Provider, UpstreamModel } from '../types';
+import EmptyState from '../components/EmptyState';
+import Icon from '../components/Icon';
+import MessageContent from '../components/MessageContent';
 import Modal from '../components/Modal';
+import { useConfirm } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
+import { plural } from '../utils';
+
+function messageTime(value: number): string {
+  return new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
 
 function contentToString(value: unknown): string {
   if (typeof value === 'string') {
@@ -167,6 +177,9 @@ export default function Chats() {
     updateMessage,
   } = useChat();
 
+  const notify = useToast().notify;
+  const confirm = useConfirm();
+
   const [providers, setProviders] = useState<Provider[]>([]);
   const [providersError, setProvidersError] = useState<string | null>(null);
 
@@ -177,7 +190,6 @@ export default function Chats() {
 
   const [input, setInput] = useState('');
   const [sendingIds, setSendingIds] = useState<string[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
@@ -376,7 +388,6 @@ export default function Chats() {
       model: '',
       customProvider: null,
     });
-    setNotice(null);
   };
 
   const changeModel = (model: string) => {
@@ -386,7 +397,6 @@ export default function Chats() {
 
     updateSession(activeSession.id, { model });
     setAddError(null);
-    setNotice(null);
   };
 
   const toggleStream = (stream: boolean) => {
@@ -405,7 +415,6 @@ export default function Chats() {
     const modelName = activeSession.model;
     setAdding(true);
     setAddError(null);
-    setNotice(null);
 
     try {
       await api.addModel(providerId, {
@@ -414,7 +423,7 @@ export default function Chats() {
         supports_streaming: true,
       });
       await loadProviders();
-      setNotice(`Модель «${modelName}» добавлена в пул`);
+      notify(`Модель «${modelName}» добавлена`);
     } catch (exception) {
       setAddError(exception instanceof Error ? exception.message : String(exception));
     } finally {
@@ -445,7 +454,13 @@ export default function Chats() {
           key: customForm.key.trim(),
         },
       });
-      setNotice(`Загружено моделей: ${response.data.length}`);
+      notify(
+        `Загружено ${response.data.length} ${plural(response.data.length, [
+          'модель',
+          'модели',
+          'моделей',
+        ])}`,
+      );
     } catch (exception) {
       setCustomError(exception instanceof Error ? exception.message : String(exception));
     } finally {
@@ -490,7 +505,7 @@ export default function Chats() {
         model: '',
         customProvider: null,
       });
-      setNotice(`Провайдер «${provider.name}» создан и ключ привязан`);
+      notify(`Провайдер «${provider.name}» создан, ключ привязан`);
     } catch (exception) {
       setRegisterError(exception instanceof Error ? exception.message : String(exception));
     } finally {
@@ -513,6 +528,7 @@ export default function Chats() {
       id: createChatId(),
       role: 'user',
       content: text,
+      createdAt: Date.now(),
     };
     const assistantId = createChatId();
 
@@ -521,10 +537,9 @@ export default function Chats() {
       .map((message) => ({ role: message.role, content: message.content }));
 
     addMessage(session.id, userMessage);
-    addMessage(session.id, { id: assistantId, role: 'assistant', content: '' });
+    addMessage(session.id, { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() });
     setInput('');
     setAddError(null);
-    setNotice(null);
 
     inFlight.current.add(session.id);
     setSending(session.id, true);
@@ -588,8 +603,8 @@ export default function Chats() {
         updateMessage(session.id, assistantId, (message) => ({
           content:
             message.content === ''
-              ? 'Запрос остановлен'
-              : `${message.content}\n\n[остановлено]`,
+              ? 'Остановлено'
+              : `${message.content}\n\nОстановлено`,
         }));
       } else {
         const message = exception instanceof Error ? exception.message : String(exception);
@@ -597,7 +612,7 @@ export default function Chats() {
           content:
             current.content === ''
               ? message
-              : `${current.content}\n\n[ошибка] ${message}`,
+              : `${current.content}\n\nОшибка: ${message}`,
           error: true,
         }));
       }
@@ -616,28 +631,40 @@ export default function Chats() {
     abortControllers.current.get(activeSession.id)?.abort();
   };
 
-  const resetActive = () => {
+  const resetActive = async () => {
     if (!activeSession) {
       return;
     }
 
-    if (
-      activeSession.messages.length > 0 &&
-      !window.confirm('Очистить историю этого чата?')
-    ) {
-      return;
+    if (activeSession.messages.length > 0) {
+      const ok = await confirm({
+        title: 'Очистить историю этого чата?',
+        message: 'Сообщения будут удалены без возможности восстановления.',
+        confirmLabel: 'Очистить',
+        tone: 'danger',
+      });
+      if (!ok) {
+        return;
+      }
     }
 
     abortControllers.current.get(activeSession.id)?.abort();
     resetSession(activeSession.id);
     setAddError(null);
-    setNotice(null);
   };
 
-  const removeSession = (id: string) => {
+  const removeSession = async (id: string) => {
     const session = sessions.find((item) => item.id === id);
-    if (session && session.messages.length > 0 && !window.confirm('Удалить этот чат?')) {
-      return;
+    if (session && session.messages.length > 0) {
+      const ok = await confirm({
+        title: 'Удалить этот чат?',
+        message: 'История сообщений будет удалена.',
+        confirmLabel: 'Удалить',
+        tone: 'danger',
+      });
+      if (!ok) {
+        return;
+      }
     }
 
     abortControllers.current.get(id)?.abort();
@@ -677,43 +704,55 @@ export default function Chats() {
     void send();
   };
 
+  const copyMessage = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('Скопировано');
+    } catch {
+      notify('Не удалось скопировать', 'error');
+    }
+  };
+
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <h1>Чаты</h1>
-          <p className="muted">
-            Песочница для проверки моделей провайдеров. История хранится только в
-            памяти вкладки и исчезает после перезагрузки страницы.
-          </p>
+          <p className="muted">Playground для проверки моделей. История не сохраняется.</p>
         </div>
         <div className="row">
           <button className="btn" type="button" onClick={() => createSession()}>
-            + Новый чат
+            <Icon name="plus" size={15} />
+            Новый чат
           </button>
           <button
             className="btn"
             type="button"
-            onClick={resetActive}
+            onClick={() => void resetActive()}
             disabled={!activeSession}
           >
-            Сбросить чат
+            <Icon name="refresh" size={15} />
+            Очистить чат
           </button>
         </div>
       </header>
 
-      {providersError && <div className="alert alert-error">{providersError}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
+      {providersError && (
+        <div className="alert alert-error">
+          <Icon name="alert" size={15} />
+          <span>{providersError}</span>
+        </div>
+      )}
 
       <section className="chat-layout">
         <aside className="card chat-list">
           <div className="card-head">
-            <h2>Диалоги</h2>
+            <h2>Чаты</h2>
             <span className="muted small">{sessions.length}</span>
           </div>
 
           {sessions.length === 0 ? (
-            <p className="empty">Чатов нет. Создайте новый.</p>
+            <EmptyState icon="chat" title="Чатов пока нет" description="Создайте новый чат." />
           ) : (
             <div className="chat-list-items">
               {sessions.map((session) => {
@@ -739,12 +778,13 @@ export default function Chats() {
                       </span>
                     </button>
                     <button
-                      className="icon-btn"
+                      className="btn-icon"
                       type="button"
                       title="Удалить чат"
-                      onClick={() => removeSession(session.id)}
+                      aria-label="Удалить чат"
+                      onClick={() => void removeSession(session.id)}
                     >
-                      ×
+                      <Icon name="x" size={14} />
                     </button>
                   </div>
                 );
@@ -755,16 +795,17 @@ export default function Chats() {
 
         <div className="card chat-main">
           {!activeSession ? (
-            <div className="chat-empty">
-              <p className="muted">Выберите чат или создайте новый.</p>
-              <button
-                className="btn btn-primary"
-                type="button"
-                onClick={() => createSession()}
-              >
-                Новый чат
-              </button>
-            </div>
+            <EmptyState
+              icon="chat"
+              title="Выберите чат"
+              description="Или создайте новый, чтобы начать диалог."
+              action={
+                <button className="btn btn-primary" type="button" onClick={() => createSession()}>
+                  <Icon name="plus" size={15} />
+                  Новый чат
+                </button>
+              }
+            />
           ) : (
             <>
               <div className="chat-controls">
@@ -774,11 +815,8 @@ export default function Chats() {
                     value={activeSession.providerId}
                     onChange={(event) => changeProvider(event.target.value)}
                   >
-                    <option value="">— выберите —</option>
-                    <option value="__custom__" disabled>
-                      ————
-                    </option>
-                    <option value="__custom__">🔧 Custom (ввести base_url + ключ)</option>
+                    <option value="">Выберите провайдера</option>
+                    <option value="__custom__">Custom (base_url и ключ)</option>
                     {providers.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
@@ -816,7 +854,7 @@ export default function Chats() {
                         onClick={loadCustomModels}
                         disabled={customLoading || !customForm.base_url.trim() || !customForm.key.trim()}
                       >
-                        {customLoading ? 'Загрузка…' : 'Подтянуть модели'}
+                        {customLoading ? 'Загрузка…' : 'Загрузить модели'}
                       </button>
                     </div>
                     {activeSession?.customProvider?.baseUrl && (
@@ -827,7 +865,7 @@ export default function Chats() {
                           type="button"
                           onClick={openRegisterModal}
                         >
-                          Зарегистрировать как провайдера
+                          Сохранить как провайдера
                         </button>
                       </div>
                     )}
@@ -840,7 +878,7 @@ export default function Chats() {
                 )}
 
                 <label className="field grow">
-                  <span>Фильтр моделей</span>
+                  <span>Поиск модели</span>
                   <input
                     value={modelFilter}
                     onChange={(event) => setModelFilter(event.target.value)}
@@ -864,7 +902,7 @@ export default function Chats() {
                     disabled={providerId === '' || modelsLoading || modelOptions.length === 0}
                   >
                     <option value="">
-                      {modelsLoading ? 'Загрузка…' : '— выберите модель —'}
+                      {modelsLoading ? 'Загрузка…' : 'Выберите модель'}
                     </option>
                     {modelOptions.map((modelId) => (
                       <option key={modelId} value={modelId}>
@@ -882,7 +920,7 @@ export default function Chats() {
                     onClick={() => void loadModels(providerId, true)}
                     disabled={providerId === '' || modelsLoading}
                   >
-                    Обновить
+                    Обновить список
                   </button>
                 </div>
 
@@ -901,7 +939,7 @@ export default function Chats() {
                         : 'Добавить выбранную модель в пул провайдера'
                     }
                   >
-                    {selectedInPool ? 'В пуле' : adding ? 'Добавляю…' : 'В пул'}
+                    {selectedInPool ? 'Уже в пуле' : adding ? 'Добавление…' : 'Добавить в пул'}
                   </button>
                 </div>
 
@@ -923,7 +961,7 @@ export default function Chats() {
               )}
 
               {providerId !== '' && modelsLoading && (
-                <p className="muted small">Загружаю список моделей по API-ключу…</p>
+                <p className="muted small">Загрузка моделей…</p>
               )}
 
               {modelsError && <div className="alert alert-error">{modelsError}</div>}
@@ -933,23 +971,22 @@ export default function Chats() {
                 !modelsLoading &&
                 !modelsError &&
                 models.length === 0 && (
-                  <p className="muted small">Провайдер не вернул ни одной модели.</p>
+                  <p className="muted small">Провайдер не вернул список моделей.</p>
                 )}
 
               {providerId === '' && (
                 <p className="muted small">
-                  Выберите провайдера, чтобы загрузить его модели по токену.
+                  Выберите провайдера — модели загрузятся автоматически.
                 </p>
               )}
 
               <div className="chat-messages" ref={messagesRef}>
                 {activeSession.messages.length === 0 ? (
-                  <div className="chat-placeholder">
-                    <p className="muted">
-                      Напишите сообщение. История живёт только до перезагрузки
-                      страницы.
-                    </p>
-                  </div>
+                  <EmptyState
+                    icon="chat"
+                    title="Начните диалог"
+                    description="Выберите модель и напишите сообщение."
+                  />
                 ) : (
                   activeSession.messages.map((message) => (
                     <div
@@ -958,16 +995,44 @@ export default function Chats() {
                         message.error ? ' is-error' : ''
                       }`}
                     >
-                      <div className="chat-bubble">
-                        {message.content === '' ? (
-                          <span className="chat-typing" aria-label="Печатает">
-                            <span />
-                            <span />
-                            <span />
+                      {message.role !== 'system' && (
+                        <span className={`avatar${message.role === 'user' ? ' avatar-user' : ''}`}>
+                          {message.role === 'user' ? 'Вы' : 'AI'}
+                        </span>
+                      )}
+                      <div className="chat-message-body">
+                        <div className="chat-message-meta">
+                          <span>
+                            {message.role === 'user'
+                              ? 'Вы'
+                              : message.role === 'assistant'
+                                ? 'Ассистент'
+                                : 'Система'}
                           </span>
-                        ) : (
-                          message.content
-                        )}
+                          <span>{messageTime(message.createdAt)}</span>
+                          {message.content !== '' && (
+                            <button
+                              className="copy-btn"
+                              type="button"
+                              title="Скопировать"
+                              aria-label="Скопировать сообщение"
+                              onClick={() => void copyMessage(message.content)}
+                            >
+                              <Icon name="copy" size={12} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="chat-bubble">
+                          {message.content === '' ? (
+                            <span className="chat-typing" aria-label="Формирует ответ">
+                              <span />
+                              <span />
+                              <span />
+                            </span>
+                          ) : (
+                            <MessageContent content={message.content} />
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))
@@ -978,7 +1043,7 @@ export default function Chats() {
                 <textarea
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
-                  placeholder="Сообщение… Enter — отправить, Shift+Enter — новая строка"
+                  placeholder="Напишите сообщение…"
                   rows={3}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.shiftKey) {
@@ -988,19 +1053,25 @@ export default function Chats() {
                   }}
                 />
                 <div className="chat-composer-actions">
-                  <span className="muted small">
-                    {activeSession.model !== ''
-                      ? `Модель: ${activeSession.model}`
-                      : 'Модель не выбрана'}
-                  </span>
+                  <div className="chat-composer-hint">
+                    <span>{activeSession.model !== '' ? activeSession.model : 'Модель не выбрана'}</span>
+                    <span>
+                      <span className="kbd">Enter</span> отправить
+                    </span>
+                    <span>
+                      <span className="kbd">Shift+Enter</span> новая строка
+                    </span>
+                  </div>
                   <div className="row">
                     {isSending && (
                       <button className="btn btn-danger" type="button" onClick={stop}>
+                        <Icon name="stop" size={14} />
                         Стоп
                       </button>
                     )}
                     <button className="btn btn-primary" type="submit" disabled={!canSend}>
-                      {isSending ? 'Отвечает…' : 'Отправить'}
+                      <Icon name="send" size={14} />
+                      {isSending ? 'Отправка…' : 'Отправить'}
                     </button>
                   </div>
                 </div>
@@ -1010,55 +1081,59 @@ export default function Chats() {
         </div>
       </section>
 
-    {registerOpen && (
-      <Modal title="Зарегистрировать как провайдера" onClose={closeRegisterModal}>
-        <form className="form" onSubmit={submitRegister}>
-          <label className="field">
-            <span>Название</span>
-            <input
-              value={registerForm.name}
-              onChange={(event) =>
-                setRegisterForm({ ...registerForm, name: event.target.value })
-              }
-              placeholder="Мой провайдер"
-              required
-              maxLength={100}
-            />
-          </label>
-          <label className="field">
-            <span>Base URL</span>
-            <input
-              value={activeSession?.customProvider?.baseUrl ?? ''}
-              readOnly
-              className="muted"
-            />
-            <small className="muted">Предзаполнено из текущей сессии</small>
-          </label>
-          <label className="field">
-            <span>Глобальный приоритет</span>
-            <input
-              type="number"
-              min={0}
-              value={registerForm.priority}
-              onChange={(event) =>
-                setRegisterForm({ ...registerForm, priority: Number(event.target.value) })
-              }
-            />
-          </label>
+      {registerOpen && (
+        <Modal title="Сохранить как провайдера" onClose={closeRegisterModal}>
+          <form className="form" onSubmit={submitRegister}>
+            <label className="field">
+              <span>Название</span>
+              <input
+                value={registerForm.name}
+                onChange={(event) =>
+                  setRegisterForm({ ...registerForm, name: event.target.value })
+                }
+                placeholder="Мой провайдер"
+                required
+                maxLength={100}
+              />
+            </label>
+            <label className="field">
+              <span>Base URL</span>
+              <input
+                value={activeSession?.customProvider?.baseUrl ?? ''}
+                readOnly
+              />
+              <small className="field-hint">Из текущей сессии.</small>
+            </label>
+            <label className="field">
+              <span>Приоритет</span>
+              <input
+                type="number"
+                min={0}
+                value={registerForm.priority}
+                onChange={(event) =>
+                  setRegisterForm({ ...registerForm, priority: Number(event.target.value) })
+                }
+              />
+            </label>
 
-          {registerError && <div className="alert alert-error">{registerError}</div>}
+            {registerError && (
+              <div className="alert alert-error">
+                <Icon name="alert" size={15} />
+                <span>{registerError}</span>
+              </div>
+            )}
 
-          <div className="form-actions">
-            <button className="btn" type="button" onClick={closeRegisterModal}>
-              Отмена
-            </button>
-            <button className="btn btn-primary" type="submit" disabled={registerSaving}>
-              {registerSaving ? 'Сохранение…' : 'Создать и привязать ключ'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-    )}
-  </div>
+            <div className="form-actions">
+              <button className="btn" type="button" onClick={closeRegisterModal}>
+                Отмена
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={registerSaving}>
+                {registerSaving ? 'Сохранение…' : 'Создать провайдера'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
   );
 }

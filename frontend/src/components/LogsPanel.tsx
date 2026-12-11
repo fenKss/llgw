@@ -2,7 +2,10 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import type { RequestLog } from '../types';
-import { formatDate } from '../utils';
+import { formatDate, msLabel, plural } from '../utils';
+import { useConfirm } from './ConfirmDialog';
+import EmptyState from './EmptyState';
+import Icon from './Icon';
 
 const LOG_LIMITS = [25, 50, 100, 200];
 
@@ -43,8 +46,10 @@ export default function LogsPanel({
   providerId,
   defaultLimit = 50,
   autoRefreshMs,
-  title = 'Логи запросов',
+  title = 'Журнал запросов',
 }: LogsPanelProps) {
+  const confirm = useConfirm();
+
   const [logs, setLogs] = useState<RequestLog[]>([]);
   const [logsTotal, setLogsTotal] = useState(0);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -92,7 +97,13 @@ export default function LogsPanel({
       return;
     }
 
-    if (!window.confirm('Удалить все записи лога запросов этого провайдера?')) {
+    const ok = await confirm({
+      title: 'Очистить журнал провайдера?',
+      message: 'Записи о запросах будут удалены без возможности восстановления.',
+      confirmLabel: 'Очистить',
+      tone: 'danger',
+    });
+    if (!ok) {
       return;
     }
 
@@ -118,11 +129,11 @@ export default function LogsPanel({
         <div>
           <h2>{title}</h2>
           <p className="muted small">
-            Статус и модель пишутся всегда, тело ответа — только при ошибке.
-            {retentionDays !== null ? ` Храним ${retentionDays} дн.` : ''}
+            Тело ответа сохраняется только при ошибке.
+            {retentionDays !== null ? ` Хранение — ${retentionDays} дн.` : ''}
           </p>
         </div>
-        <div className="row">
+        <div className="row log-filters">
           <label className="checkbox">
             <input
               type="checkbox"
@@ -142,6 +153,7 @@ export default function LogsPanel({
             </select>
           </label>
           <button className="btn btn-sm" type="button" onClick={() => void loadLogs()} disabled={logsLoading}>
+            <Icon name="refresh" size={14} />
             Обновить
           </button>
           {providerId && (
@@ -151,26 +163,38 @@ export default function LogsPanel({
               onClick={() => void clearLogs()}
               disabled={clearing || logsLoading}
             >
+              <Icon name="trash" size={14} />
               Очистить
             </button>
           )}
         </div>
       </div>
 
-      {logsError && <div className="alert alert-error">{logsError}</div>}
+      {logsError && (
+        <div className="alert alert-error">
+          <Icon name="alert" size={15} />
+          <span>{logsError}</span>
+        </div>
+      )}
 
       {logs.length === 0 ? (
-        <p className="empty">
-          {logsLoading
-            ? 'Загружаю лог…'
-            : onlyErrors
-              ? providerId
-                ? 'Ошибок нет — все запросы к провайдеру прошли успешно.'
-                : 'Ошибок нет — все запросы прошли успешно.'
-              : providerId
-                ? 'Обращений к провайдеру пока не было.'
-                : 'Обращений через прокси пока не было.'}
-        </p>
+        logsLoading ? (
+          <EmptyState icon="clock" title="Загрузка…" />
+        ) : (
+          <EmptyState
+            icon={onlyErrors ? 'shield' : 'inbox'}
+            title={onlyErrors ? 'Ошибок нет' : 'Запросов пока нет'}
+            description={
+              onlyErrors
+                ? providerId
+                  ? 'Все запросы к провайдеру прошли успешно.'
+                  : 'Все запросы прошли успешно.'
+                : providerId
+                  ? 'К этому провайдеру ещё не обращались.'
+                  : 'Через прокси ещё не проходило запросов.'
+            }
+          />
+        )
       ) : (
         <table className="table">
           <thead>
@@ -180,7 +204,7 @@ export default function LogsPanel({
               <th>Статус</th>
               <th>Модель</th>
               <th>Ключ</th>
-              <th>Длит.</th>
+              <th>Длительность</th>
               <th>Запрос</th>
               <th>Детали</th>
             </tr>
@@ -214,7 +238,7 @@ export default function LogsPanel({
                     <td>
                       <code>{log.key_preview ?? '—'}</code>
                     </td>
-                    <td className="muted">{log.duration_ms} мс</td>
+                    <td className="muted num">{msLabel(log.duration_ms)}</td>
                     <td className="muted">
                       {log.action === 'models.list' ? 'список моделей' : 'chat'}
                       {log.is_stream ? ' · SSE' : ''}
@@ -260,8 +284,8 @@ export default function LogsPanel({
 
       {logs.length > 0 && (
         <p className="muted small log-summary">
-          Показано {logs.length} из {logsTotal}
-          {onlyErrors ? ' ошибок' : ' записей'}
+          Показано {logs.length} из {logsTotal}{' '}
+          {onlyErrors ? plural(logsTotal, ['ошибки', 'ошибок', 'ошибок']) : plural(logsTotal, ['записи', 'записей', 'записей'])}
         </p>
       )}
     </section>

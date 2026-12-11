@@ -2,18 +2,24 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import EmptyState from '../components/EmptyState';
+import Icon from '../components/Icon';
 import Modal from '../components/Modal';
 import ReasoningFields from '../components/ReasoningFields';
+import { useConfirm } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 import { parseReasoningParams } from '../reasoning';
 import type { Provider, ReasoningMode } from '../types';
-import { formatDate } from '../utils';
+import { formatRelative, plural } from '../utils';
 
 const EMPTY_FORM = { name: '', base_url: '', priority: 100, is_active: true };
 
 export default function Providers() {
+  const notify = useToast().notify;
+  const confirm = useConfirm();
+
   const [providers, setProviders] = useState<Provider[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [reasoningMode, setReasoningMode] = useState<ReasoningMode | null>(null);
@@ -53,7 +59,7 @@ export default function Providers() {
       reasoningParams = parseReasoningParams(reasoningParamsText);
 
       if (reasoningMode === 'custom' && reasoningParams === null) {
-        throw new Error('Для режима «Свои параметры» заполните JSON-объект');
+        throw new Error('В режиме «Свои параметры» нужен JSON-объект');
       }
     } catch (exception) {
       setFormError(exception instanceof Error ? exception.message : String(exception));
@@ -69,7 +75,7 @@ export default function Providers() {
         reasoning_params: reasoningMode === 'custom' ? reasoningParams : null,
       });
       setModalOpen(false);
-      setNotice(`Провайдер «${form.name}» создан`);
+      notify(`Провайдер «${form.name}» добавлен`);
       await load();
     } catch (exception) {
       setFormError(exception instanceof Error ? exception.message : String(exception));
@@ -79,13 +85,19 @@ export default function Providers() {
   };
 
   const remove = async (provider: Provider) => {
-    if (!window.confirm(`Удалить провайдера «${provider.name}» вместе с ключами и моделями?`)) {
+    const ok = await confirm({
+      title: `Удалить провайдера «${provider.name}»?`,
+      message: 'Вместе с ним удалятся его ключи и модели.',
+      confirmLabel: 'Удалить',
+      tone: 'danger',
+    });
+    if (!ok) {
       return;
     }
 
     try {
       await api.deleteProvider(provider.id);
-      setNotice(`Провайдер «${provider.name}» удалён`);
+      notify(`Провайдер «${provider.name}» удалён`);
       await load();
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : String(exception));
@@ -98,30 +110,45 @@ export default function Providers() {
         <div>
           <h1>Провайдеры</h1>
           <p className="muted">
-            Чем меньше приоритет, тем выше провайдер в очереди выбора. Ключи и модели настраиваются внутри.
+            Приоритет задаёт порядок выбора: чем меньше число, тем раньше провайдер.
           </p>
         </div>
         <button className="btn btn-primary" type="button" onClick={openCreate}>
-          + Добавить провайдера
+          <Icon name="plus" size={15} />
+          Добавить провайдера
         </button>
       </header>
 
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && (
+        <div className="alert alert-error">
+          <Icon name="alert" size={15} />
+          <span>{error}</span>
+        </div>
+      )}
 
       <section className="card">
         {providers.length === 0 ? (
-          <p className="empty">Пока пусто. Добавьте первого провайдера.</p>
+          <EmptyState
+            icon="server"
+            title="Провайдеров пока нет"
+            description="Добавьте первого провайдера — ключи и модели настраиваются внутри."
+            action={
+              <button className="btn btn-primary btn-sm" type="button" onClick={openCreate}>
+                <Icon name="plus" size={14} />
+                Добавить провайдера
+              </button>
+            }
+          />
         ) : (
-          <table className="table">
+          <table className="table table-providers">
             <thead>
               <tr>
-                <th>Название</th>
+                <th>Провайдер</th>
                 <th>Base URL</th>
                 <th>Приоритет</th>
                 <th>Модели</th>
                 <th>Ключи</th>
-                <th>Активен</th>
+                <th>Статус</th>
                 <th>Создан</th>
                 <th />
               </tr>
@@ -130,38 +157,66 @@ export default function Providers() {
               {providers.map((provider) => (
                 <tr key={provider.id}>
                   <td>
-                    <Link to={`/providers/${provider.id}`}>{provider.name}</Link>
-                    {!provider.is_available && (
-                      <span
-                        className="badge badge-red badge-inline"
-                        title={`Недоступен до ${formatDate(provider.unavailable_until)}`}
-                      >
-                        недоступен
-                      </span>
-                    )}
-                    {provider.reasoning_mode && (
-                      <span className="badge badge-muted" title="Reasoning отключается настройкой провайдера">
-                        reasoning: {provider.reasoning_mode}
-                      </span>
-                    )}
+                    <div className="provider-name">
+                      <Link to={`/providers/${provider.id}`}>{provider.name}</Link>
+                      {provider.reasoning_mode && (
+                        <span className="chip" title="Reasoning настраивается на уровне провайдера">
+                          reasoning: {provider.reasoning_mode}
+                        </span>
+                      )}
+                      {!provider.is_available && (
+                        <span className="chip chip-red" title="Провайдер временно исключён из пула">
+                          недоступен
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <code className="truncate">{provider.base_url}</code>
                   </td>
-                  <td>{provider.priority}</td>
-                  <td>{provider.models_count}</td>
                   <td>
+                    <span className="chip chip-accent">priority {provider.priority}</span>
+                  </td>
+                  <td className="num">{provider.models_count}</td>
+                  <td className="num">
                     {provider.available_keys} / {provider.keys_count}
                   </td>
-                  <td>{provider.is_active ? 'да' : 'нет'}</td>
-                  <td>{formatDate(provider.created_at)}</td>
-                  <td className="actions">
-                    <Link className="btn btn-ghost btn-sm" to={`/providers/${provider.id}`}>
-                      Настроить
-                    </Link>
-                    <button className="btn btn-danger btn-sm" type="button" onClick={() => void remove(provider)}>
-                      Удалить
-                    </button>
+                  <td>
+                    {provider.is_active ? (
+                      <span className="badge badge-green">
+                        <span className="dot" />
+                        Активен
+                      </span>
+                    ) : (
+                      <span className="badge badge-muted">
+                        <span className="dot" />
+                        Выключен
+                      </span>
+                    )}
+                  </td>
+                  <td className="muted nowrap" title={provider.created_at}>
+                    {formatRelative(provider.created_at)}
+                  </td>
+                  <td>
+                    <div className="actions">
+                      <Link
+                        className="btn-icon"
+                        to={`/providers/${provider.id}`}
+                        title="Открыть настройки"
+                        aria-label="Открыть настройки"
+                      >
+                        <Icon name="settings" size={15} />
+                      </Link>
+                      <button
+                        className="btn-icon btn-icon-danger"
+                        type="button"
+                        title="Удалить провайдера"
+                        aria-label="Удалить провайдера"
+                        onClick={() => void remove(provider)}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -169,6 +224,10 @@ export default function Providers() {
           </table>
         )}
       </section>
+
+      <p className="muted small">
+        Всего: {providers.length} {plural(providers.length, ['провайдер', 'провайдера', 'провайдеров'])}.
+      </p>
 
       {modalOpen && (
         <Modal title="Новый провайдер" onClose={() => setModalOpen(false)}>
@@ -191,14 +250,13 @@ export default function Providers() {
                 placeholder="https://api.openai.com"
                 required
               />
-              <small className="muted">
-                Корень API (<code>https://api.openai.com</code>), база с версией
-                (<code>https://api.z.ai/api/paas/v4</code>) или готовый endpoint
-                (<code>.../chat/completions</code>).
+              <small className="field-hint">
+                Корень API, база с версией или полный адрес{' '}
+                <code>.../chat/completions</code>.
               </small>
             </label>
             <label className="field">
-              <span>Глобальный приоритет</span>
+              <span>Приоритет</span>
               <input
                 type="number"
                 min={0}
@@ -212,7 +270,7 @@ export default function Providers() {
                 checked={form.is_active}
                 onChange={(event) => setForm({ ...form, is_active: event.target.checked })}
               />
-              <span>Сразу включить в пул</span>
+              <span>Активен</span>
             </label>
 
             <ReasoningFields
@@ -222,10 +280,15 @@ export default function Providers() {
               onParamsChange={setReasoningParamsText}
             />
 
-            {formError && <div className="alert alert-error">{formError}</div>}
+            {formError && (
+              <div className="alert alert-error">
+                <Icon name="alert" size={15} />
+                <span>{formError}</span>
+              </div>
+            )}
 
             <div className="form-actions">
-              <button className="btn" type="button" onClick={() => setModalOpen(false)}>
+              <button className="btn btn-ghost" type="button" onClick={() => setModalOpen(false)}>
                 Отмена
               </button>
               <button className="btn btn-primary" type="submit" disabled={saving}>

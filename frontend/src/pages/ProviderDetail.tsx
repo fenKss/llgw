@@ -2,13 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
+import EmptyState from '../components/EmptyState';
+import Icon from '../components/Icon';
 import LogsPanel from '../components/LogsPanel';
 import Modal from '../components/Modal';
 import ReasoningFields from '../components/ReasoningFields';
 import StatusBadge from '../components/StatusBadge';
+import { useConfirm } from '../components/ConfirmDialog';
+import { useToast } from '../components/Toast';
 import { parseReasoningParams } from '../reasoning';
 import type { ApiKey, ModelConfig, Provider, ReasoningMode, UpstreamModel } from '../types';
-import { formatDate, remainingLabel, timeLeft } from '../utils';
+import { formatDate, formatRelative, plural, remainingLabel, timeLeft } from '../utils';
 
 const EMPTY_MODEL = { model_name: '', priority: 100, supports_streaming: false };
 
@@ -26,10 +30,11 @@ function minutesLabel(minutes: number): string {
 export default function ProviderDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const notify = useToast().notify;
+  const confirm = useConfirm();
 
   const [provider, setProvider] = useState<Provider | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [form, setForm] = useState({
@@ -87,13 +92,12 @@ export default function ProviderDetail() {
   const run = async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
     setSaving(true);
     setError(null);
-    setNotice(null);
 
     try {
       await action();
       await load();
       if (success) {
-        setNotice(success);
+        notify(success);
       }
 
       return true;
@@ -110,9 +114,17 @@ export default function ProviderDetail() {
     return (
       <div className="page">
         <Link className="back-link" to="/providers">
-          ← К списку провайдеров
+          <Icon name="arrow-left" size={14} />
+          К списку провайдеров
         </Link>
-        {error ? <div className="alert alert-error">{error}</div> : <p className="muted">Загрузка…</p>}
+        {error ? (
+          <div className="alert alert-error">
+            <Icon name="alert" size={15} />
+            <span>{error}</span>
+          </div>
+        ) : (
+          <p className="muted">Загрузка…</p>
+        )}
       </div>
     );
   }
@@ -166,7 +178,6 @@ export default function ProviderDetail() {
 
     setSaving(true);
     setError(null);
-    setNotice(null);
 
     try {
       for (const model of modelsToAdd) {
@@ -178,7 +189,13 @@ export default function ProviderDetail() {
       }
 
       await load();
-      setNotice(`В пул добавлено моделей: ${modelsToAdd.length}`);
+      notify(
+        `Добавлено ${modelsToAdd.length} ${plural(modelsToAdd.length, [
+          'модель',
+          'модели',
+          'моделей',
+        ])}`,
+      );
       setModelsPickerOpen(false);
     } catch (exception) {
       await load();
@@ -238,19 +255,32 @@ export default function ProviderDetail() {
           reasoning_mode: form.reasoning_mode,
           reasoning_params: reasoningParams,
         }),
-      'Настройки провайдера сохранены',
+      'Изменения сохранены',
     );
   };
 
-  const removeProvider = () => {
-    if (!window.confirm(`Удалить провайдера «${provider.name}» и все его ключи?`)) {
+  const removeProvider = async () => {
+    if (!provider) {
       return;
     }
 
-    void run(async () => {
-      await api.deleteProvider(provider.id);
-      navigate('/providers');
+    const ok = await confirm({
+      title: `Удалить провайдера «${provider.name}»?`,
+      message: 'Вместе с ним удалятся его ключи и модели.',
+      confirmLabel: 'Удалить',
+      tone: 'danger',
     });
+    if (!ok) {
+      return;
+    }
+
+    try {
+      await api.deleteProvider(provider.id);
+      notify(`Провайдер «${provider.name}» удалён`);
+      navigate('/providers');
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : String(exception));
+    }
   };
 
   const submitModel = async (event: FormEvent) => {
@@ -301,7 +331,7 @@ export default function ProviderDetail() {
     const minutes = Math.max(1, Math.round(keyTimeMinutes));
     const ok = await run(
       () => api.exhaustKey(provider.id, keyTimeModal.id, minutes * 60),
-      `Ключ будет недоступен ${minutesLabel(minutes)}`,
+      `Ключ исключён на ${minutesLabel(minutes)}`,
     );
 
     if (ok) {
@@ -327,49 +357,73 @@ export default function ProviderDetail() {
   return (
     <div className="page">
       <Link className="back-link" to="/providers">
-        ← К списку провайдеров
+        <Icon name="arrow-left" size={14} />
+        К списку провайдеров
       </Link>
 
       <header className="page-head">
         <div>
           <h1>
             {provider.name}
-            {!provider.is_active && <span className="tag">выключен</span>}
+            {provider.is_active ? (
+              <span className="badge badge-green">
+                <span className="dot" />
+                Активен
+              </span>
+            ) : (
+              <span className="badge badge-muted">
+                <span className="dot" />
+                Выключен
+              </span>
+            )}
             {!provider.is_available && (
               <span className="badge badge-red" title={formatDate(provider.unavailable_until)}>
                 недоступен до {formatDate(provider.unavailable_until)}
               </span>
             )}
           </h1>
-          <p className="muted">
-            <code>{provider.base_url}</code> · приоритет {provider.priority}
-            {provider.reasoning_mode && <> · reasoning: <code>{provider.reasoning_mode}</code></>}
-          </p>
+          <div className="chip-list">
+            <code>{provider.base_url}</code>
+            <span className="chip chip-accent">priority {provider.priority}</span>
+            {provider.reasoning_mode && (
+              <span className="chip">reasoning: {provider.reasoning_mode}</span>
+            )}
+          </div>
         </div>
-        <div className="row">
+        <div className="page-head-actions">
           {!provider.is_available && (
             <button
               className="btn"
               type="button"
               disabled={saving}
               onClick={() =>
-                void run(() => api.resetProviderAvailability(provider.id), 'Провайдер возвращён в пул')
+                void run(() => api.resetProviderAvailability(provider.id), 'Провайдер снова доступен')
               }
             >
-              Вернуть в пул
+              Вернуть в работу
             </button>
           )}
           <button className="btn" type="button" onClick={() => void load()}>
+            <Icon name="refresh" size={15} />
             Обновить
           </button>
-          <button className="btn btn-danger" type="button" onClick={removeProvider}>
+          <button
+            className="btn btn-danger"
+            type="button"
+            onClick={() => void removeProvider()}
+          >
+            <Icon name="trash" size={15} />
             Удалить
           </button>
         </div>
       </header>
 
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && (
+        <div className="alert alert-error">
+          <Icon name="alert" size={15} />
+          <span>{error}</span>
+        </div>
+      )}
 
       <section className="card">
         <div className="card-head">
@@ -393,8 +447,9 @@ export default function ProviderDetail() {
                 onChange={(event) => setForm({ ...form, base_url: event.target.value })}
                 required
               />
-              <small className="muted">
-                Можно корень API, базу с версией или полный URL .../chat/completions.
+              <small className="field-hint">
+                Корень API, база с версией или полный адрес{' '}
+                <code>.../chat/completions</code>.
               </small>
             </label>
             <label className="field field-sm">
@@ -435,9 +490,7 @@ export default function ProviderDetail() {
         <div className="card-head">
           <div>
             <h2>Модели</h2>
-            <p className="muted small">
-              Приоритет модели — второй критерий выбора после приоритета провайдера.
-            </p>
+            <p className="muted small">Меньше число — выше приоритет модели.</p>
           </div>
           <div className="row">
             <button
@@ -451,19 +504,22 @@ export default function ProviderDetail() {
                   : 'Запросить список моделей у провайдера'
               }
             >
-              Загрузить из провайдера
+              <Icon name="refresh" size={14} />
+              Загрузить список
             </button>
             <button className="btn btn-primary btn-sm" type="button" onClick={() => openModelModal()}>
-              + Модель
+              <Icon name="plus" size={14} />
+              Модель
             </button>
           </div>
         </div>
 
         {!provider.models || provider.models.length === 0 ? (
-          <p className="empty">
-            Модели не добавлены — провайдер не будет участвовать в роутинге. Добавьте модель вручную
-            или загрузите список из провайдера.
-          </p>
+          <EmptyState
+            icon="layers"
+            title="Моделей нет"
+            description="Провайдер не участвует в выборе, пока нет хотя бы одной модели. Добавьте вручную или загрузите список у провайдера."
+          />
         ) : (
           <table className="table">
             <thead>
@@ -480,26 +536,52 @@ export default function ProviderDetail() {
                   <td>
                     <code>{model.model_name}</code>
                   </td>
-                  <td>{model.priority}</td>
-                  <td>{model.supports_streaming ? '✓' : '—'}</td>
-                  <td className="actions">
-                    <button className="btn btn-ghost btn-sm" type="button" onClick={() => openModelModal(model)}>
-                      Изменить
-                    </button>
-                    <button
-                      className="btn btn-danger btn-sm"
-                      type="button"
-                      onClick={() => {
-                        if (window.confirm(`Удалить модель «${model.model_name}»?`)) {
-                          void run(
-                            () => api.deleteModel(provider.id, model.id),
-                            `Модель «${model.model_name}» удалена`,
-                          );
-                        }
-                      }}
-                    >
-                      Удалить
-                    </button>
+                  <td>
+                    <span className="chip chip-accent">priority {model.priority}</span>
+                  </td>
+                  <td>
+                    {model.supports_streaming ? (
+                      <span className="badge badge-green">
+                        <span className="dot" />
+                        SSE
+                      </span>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="actions">
+                      <button
+                        className="btn-icon"
+                        type="button"
+                        title="Изменить модель"
+                        aria-label="Изменить модель"
+                        onClick={() => openModelModal(model)}
+                      >
+                        <Icon name="edit" size={15} />
+                      </button>
+                      <button
+                        className="btn-icon btn-icon-danger"
+                        type="button"
+                        title="Удалить модель"
+                        aria-label="Удалить модель"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: `Удалить модель «${model.model_name}»?`,
+                            confirmLabel: 'Удалить',
+                            tone: 'danger',
+                          });
+                          if (ok) {
+                            void run(
+                              () => api.deleteModel(provider.id, model.id),
+                              `Модель «${model.model_name}» удалена`,
+                            );
+                          }
+                        }}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -513,25 +595,30 @@ export default function ProviderDetail() {
           <div>
             <h2>API-ключи</h2>
             <p className="muted small">
-              Ключ хранится в зашифрованном виде, в интерфейсе показывается только маска.
+              Ключ хранится в зашифрованном виде. В интерфейсе видна только маска.
             </p>
           </div>
           <button className="btn btn-primary btn-sm" type="button" onClick={() => setKeyModal(true)}>
-            + Ключ
+            <Icon name="plus" size={14} />
+            Ключ
           </button>
         </div>
 
         {!provider.keys || provider.keys.length === 0 ? (
-          <p className="empty">Ключей нет — провайдер не будет использоваться.</p>
+          <EmptyState
+            icon="key"
+            title="Ключей нет"
+            description="Без ключа провайдер не используется."
+          />
         ) : (
-          <table className="table">
+          <table className="table table-keys">
             <thead>
               <tr>
                 <th>Ключ</th>
                 <th>Статус</th>
                 <th>Остаток</th>
-                <th>Сброс</th>
-                <th>Использован</th>
+                <th>Сброс через</th>
+                <th>Последний запрос</th>
                 <th />
               </tr>
             </thead>
@@ -544,38 +631,55 @@ export default function ProviderDetail() {
                   <td>
                     <StatusBadge status={key.status} />
                   </td>
-                  <td>{remainingLabel(key.rate_limit_remaining)}</td>
+                  <td className="num">{remainingLabel(key.rate_limit_remaining)}</td>
                   <td title={formatDate(key.rate_limit_reset)}>{timeLeft(key.rate_limit_reset)}</td>
-                  <td>{formatDate(key.last_used_at)}</td>
-                  <td className="actions">
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      type="button"
-                      disabled={saving}
-                      title="Пометить ключ недоступным на заданное время"
-                      onClick={() => openKeyTimeModal(key)}
-                    >
-                      Exhaust…
-                    </button>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void run(() => api.resetKey(provider.id, key.id), 'Лимит ключа сброшен')}
-                    >
-                      Reset
-                    </button>
-                    <button
-                      className="btn btn-danger btn-sm"
-                      type="button"
-                      onClick={() => {
-                        if (window.confirm('Удалить ключ?')) {
-                          void run(() => api.deleteKey(provider.id, key.id), 'Ключ удалён');
+                  <td className="muted" title={formatDate(key.last_used_at)}>
+                    {formatRelative(key.last_used_at)}
+                  </td>
+                  <td>
+                    <div className="actions">
+                      <button
+                        className="btn-icon"
+                        type="button"
+                        disabled={saving}
+                        title="Exhaust ключа на время"
+                        aria-label="Exhaust ключа на время"
+                        onClick={() => openKeyTimeModal(key)}
+                      >
+                        <Icon name="bolt" size={15} />
+                      </button>
+                      <button
+                        className="btn-icon"
+                        type="button"
+                        disabled={saving}
+                        title="Сбросить rate limit"
+                        aria-label="Сбросить rate limit"
+                        onClick={() =>
+                          void run(() => api.resetKey(provider.id, key.id), 'Rate limit сброшен')
                         }
-                      }}
-                    >
-                      Удалить
-                    </button>
+                      >
+                        <Icon name="refresh" size={15} />
+                      </button>
+                      <button
+                        className="btn-icon btn-icon-danger"
+                        type="button"
+                        title="Удалить ключ"
+                        aria-label="Удалить ключ"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Удалить ключ?',
+                            message: `Ключ ${key.key_preview} сразу перестанет использоваться.`,
+                            confirmLabel: 'Удалить',
+                            tone: 'danger',
+                          });
+                          if (ok) {
+                            void run(() => api.deleteKey(provider.id, key.id), 'Ключ удалён');
+                          }
+                        }}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -589,7 +693,7 @@ export default function ProviderDetail() {
       {modelsPickerOpen && (
         <Modal title="Модели провайдера" onClose={() => setModelsPickerOpen(false)} wide>
           <div className="form">
-            {upstreamLoading && <p className="muted">Запрашиваю список моделей у провайдера…</p>}
+            {upstreamLoading && <p className="muted">Загрузка моделей…</p>}
 
             {upstreamError && <div className="alert alert-error">{upstreamError}</div>}
 
@@ -616,7 +720,7 @@ export default function ProviderDetail() {
                     <span>Выбрать все ({selectableUpstreamModels.length})</span>
                   </label>
                   <span className="muted small">
-                    Уже в пуле: {configuredModels.size} · выбрано: {selectedModels.size}
+                    В пуле: {configuredModels.size} · выбрано: {selectedModels.size}
                   </span>
                 </div>
 
@@ -669,7 +773,7 @@ export default function ProviderDetail() {
             )}
 
             {!upstreamLoading && !upstreamError && upstreamModels.length === 0 && (
-              <p className="empty">Провайдер не вернул ни одной модели.</p>
+              <p className="empty">Провайдер не вернул список моделей.</p>
             )}
 
             <div className="form-actions">
@@ -690,7 +794,7 @@ export default function ProviderDetail() {
                 onClick={() => void submitUpstreamModels()}
                 disabled={saving || selectedModels.size === 0}
               >
-                {saving ? 'Добавляю…' : `Добавить выбранные (${selectedModels.size})`}
+                {saving ? 'Добавление…' : `Добавить (${selectedModels.size})`}
               </button>
             </div>
           </div>
@@ -707,7 +811,7 @@ export default function ProviderDetail() {
         >
           <form className="form" onSubmit={submitModel}>
             <label className="field">
-              <span>Название модели</span>
+              <span>Модель</span>
               <input
                 value={modelForm.model_name}
                 onChange={(event) => setModelForm({ ...modelForm, model_name: event.target.value })}
@@ -767,9 +871,7 @@ export default function ProviderDetail() {
                 required
                 autoComplete="off"
               />
-              <small className="muted">
-                Сохраняется SHA-256 хеш и шифротекст (ключ шифруется APP_SECRET).
-              </small>
+              <small className="field-hint">Ключ хранится в зашифрованном виде.</small>
             </label>
 
             <div className="form-actions">
@@ -785,15 +887,15 @@ export default function ProviderDetail() {
       )}
 
       {keyTimeModal && (
-        <Modal title="Время недоступности ключа" onClose={() => setKeyTimeModal(null)}>
+        <Modal title="Exhaust ключа на время" onClose={() => setKeyTimeModal(null)}>
           <form className="form" onSubmit={(event) => void submitKeyTime(event)}>
             <p className="muted">
-              Ключ <code>{keyTimeModal.key_preview}</code> будет помечен exhausted и вернётся в
-              роутинг автоматически.
+              Ключ <code>{keyTimeModal.key_preview}</code> будет помечен как exhausted и вернётся в
+              работу автоматически.
             </p>
 
             <label className="field">
-              <span>Сделать недоступным на (минут)</span>
+              <span>Недоступен в течение, мин</span>
               <input
                 type="number"
                 min={1}
@@ -803,12 +905,12 @@ export default function ProviderDetail() {
                 required
                 autoFocus
               />
-              <small className="muted">
-                Оживёт примерно{' '}
+              <small className="field-hint">
+                Снова станет доступен{' '}
                 {formatDate(
                   new Date(Date.now() + Math.max(1, keyTimeMinutes) * 60_000).toISOString(),
                 )}
-                . Сейчас: {timeLeft(keyTimeModal.rate_limit_reset)}.
+                .
               </small>
             </label>
 
@@ -816,7 +918,7 @@ export default function ProviderDetail() {
               {[5, 30, 60, 240, 1440].map((minutes) => (
                 <button
                   key={minutes}
-                  className="btn btn-ghost btn-sm"
+                  className="btn btn-sm"
                   type="button"
                   onClick={() => setKeyTimeMinutes(minutes)}
                 >
